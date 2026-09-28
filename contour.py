@@ -106,22 +106,58 @@ def binarize_refinement_probs(protein_prob, cutoff, nucleic_probs=None):
     return mask
 
 
+def find_cryoread_prob(output_folder, cls):
+    """Path of CryoREAD's `cls` probability map: 2nd_stage_detection/ (fresh run) first,
+    then the top-level copy preserved by _cleanup_cryoread_intermediates; None if absent."""
+    name = f"chain_{cls}_prob.mrc"
+    for cand in (
+        os.path.join(output_folder, "2nd_stage_detection", name),
+        os.path.join(output_folder, name),
+    ):
+        if os.path.exists(cand):
+            return cand
+    return None
+
+
+def nucleic_probs_available(output_folder):
+    """True when every class in NUCLEIC_CLASSES has a probability map to load."""
+    return all(find_cryoread_prob(output_folder, cls) for cls in NUCLEIC_CLASSES)
+
+
 def load_nucleic_probs(output_folder):
-    """Load CryoREAD's sugar, phosphate and base probability maps: from
-    2nd_stage_detection/ (fresh run) or the top-level copies preserved by
-    _cleanup_cryoread_intermediates. Raises FileNotFoundError if a class is missing."""
+    """Load CryoREAD's sugar, phosphate and base probability maps (see find_cryoread_prob).
+    Raises FileNotFoundError if a class is missing."""
     out = {}
     for cls in NUCLEIC_CLASSES:
-        name = f"chain_{cls}_prob.mrc"
-        for cand in (os.path.join(output_folder, "2nd_stage_detection", name),
-                     os.path.join(output_folder, name)):
-            if os.path.exists(cand):
-                with mrcfile.open(cand, permissive=True) as m:
-                    out[cls] = m.data.copy()  # type: ignore[union-attr]
-                break
-        else:
+        path = find_cryoread_prob(output_folder, cls)
+        if path is None:
             raise FileNotFoundError(f"CryoREAD {cls} probability map not found in {output_folder}")
+        with mrcfile.open(path, permissive=True) as m:
+            out[cls] = m.data.copy()  # type: ignore[union-attr]
+        logger.info(f"Loaded {cls} probability map from {path}")
     return out
+
+
+# Settings that change prot_mask_final.mrc. Recorded next to the resampled mask so a
+# --resume run with different settings resamples again instead of reusing a stale mask.
+REFINEMENT_SETTINGS_FILE = "refinement_mask_settings.json"
+
+
+def write_refinement_settings(output_folder, settings):
+    import json
+
+    with open(os.path.join(output_folder, REFINEMENT_SETTINGS_FILE), "w") as fh:
+        json.dump(settings, fh, sort_keys=True)
+
+
+def refinement_settings_match(output_folder, settings):
+    import json
+
+    path = os.path.join(output_folder, REFINEMENT_SETTINGS_FILE)
+    if not os.path.exists(path):
+        return False
+    with open(path) as fh:
+        return json.load(fh) == settings
 
 
 def _cleanup_cryoread_intermediates(output_folder, keep_nucleic_classes=False):
@@ -130,6 +166,8 @@ def _cleanup_cryoread_intermediates(output_folder, keep_nucleic_classes=False):
     The per-voxel protein-probability map (2nd_stage_detection/chain_protein_prob.mrc) is
     preserved by copying it to the top-level output folder before cleanup, so the refinement
     mask can be re-thresholded at a different cutoff_prob later without re-running CryoREAD.
+    With keep_nucleic_classes (--include_nucleic) the sugar, phosphate and base maps are kept
+    the same way. Copies from this run replace any older top-level copies.
     """
     cleaned_size = 0
 
@@ -141,7 +179,7 @@ def _cleanup_cryoread_intermediates(output_folder, keep_nucleic_classes=False):
     stage = os.path.join(output_folder, "2nd_stage_detection")
     prob_src = os.path.join(stage, "chain_protein_prob.mrc")
     prob_dst = os.path.join(output_folder, "chain_protein_prob.mrc")
-    if os.path.exists(prob_src) and not os.path.exists(prob_dst):
+    if os.path.exists(prob_src):
         shutil.copy2(prob_src, prob_dst)
         logger.info(f"Preserved protein-probability map -> {prob_dst}")
 
@@ -178,8 +216,9 @@ def _cleanup_cryoread_intermediates(output_folder, keep_nucleic_classes=False):
         for cls in NUCLEIC_CLASSES:
             src = os.path.join(stage, f"chain_{cls}_prob.mrc")
             dst = os.path.join(output_folder, f"chain_{cls}_prob.mrc")
-            if os.path.exists(src) and not os.path.exists(dst):
+            if os.path.exists(src):
                 shutil.copy2(src, dst)
+                logger.info(f"Preserved {cls} probability map -> {dst}")
 
     for dirname in ("1st_stage_detection", "2nd_stage_detection"):
         dirpath = os.path.join(output_folder, dirname)
@@ -812,6 +851,9 @@ if __name__ == "__main__":
     parser = build_parser()
     args = parser.parse_args()
 
+    if args.include_nucleic and not args.refinement_mask:
+        logger.warning("--include_nucleic only affects the refinement mask (-r); ignored without -r")
+
     # Validate that gpu_id is provided when refinement_mask is enabled
     if args.refinement_mask and args.gpu_id is None:
         parser.error("-g/--gpu_id is required when -r/--refinement_mask is specified")
@@ -879,12 +921,17 @@ if __name__ == "__main__":
         prob_in_stage = os.path.join(
             output_folder, "2nd_stage_detection", "chain_protein_prob.mrc"
         )
-        prob_preserved = os.path.join(output_folder, "chain_protein_prob.mrc")
-        existing_prob = (
-            prob_in_stage if os.path.exists(prob_in_stage)
-            else prob_preserved if os.path.exists(prob_preserved)
-            else None
-        )
+        existing_prob = find_cryoread_prob(output_folder, "protein")
+        if (
+            args.resume
+            and existing_prob is not None
+            and args.include_nucleic
+            and not nucleic_probs_available(output_folder)
+        ):
+            logger.info(
+                "Resuming: nucleic-acid class maps missing, re-running CryoREAD for --include_nucleic"
+            )
+            existing_prob = None
         if args.resume and existing_prob is not None:
             logger.info(
                 f"Resuming: skipping CryoREAD, using existing {existing_prob}"
@@ -906,12 +953,12 @@ if __name__ == "__main__":
         # load the mask
         with mrcfile.open(cryoread_prob_path, permissive=True) as mrc:
             protein_prob = mrc.data.copy()  # type: ignore[union-attr]
-            # binarize the protein probability map (plus nucleic classes with --include_nucleic)
-            nucleic = load_nucleic_probs(output_folder) if args.include_nucleic else None
-            protein_prob = binarize_refinement_probs(protein_prob, args.cutoff_prob, nucleic)
+        # binarize the protein probability map (plus nucleic classes with --include_nucleic)
+        nucleic = load_nucleic_probs(output_folder) if args.include_nucleic else None
+        refine_mask = binarize_refinement_probs(protein_prob, args.cutoff_prob, nucleic)
 
         # make morphological operations on the mask
-        mask = opening(protein_prob.astype(bool), ball(args.morph_radius))
+        mask = opening(refine_mask.astype(bool), ball(args.morph_radius))
         mask = closing(mask.astype(bool), ball(args.morph_radius))
 
         # Density-contour fix: CryoREAD predicts protein-probability over the whole
@@ -957,10 +1004,16 @@ if __name__ == "__main__":
         final_out_mask_path_resampled = os.path.join(
             output_folder, "prot_mask_final_resampled.mrc"
         )
+        refinement_settings = {
+            "include_nucleic": bool(args.include_nucleic),
+            "cutoff_prob": float(args.cutoff_prob),
+            "morph_radius": int(args.morph_radius),
+        }
         if (
             args.resume
             and os.path.exists(final_out_mask_path_resampled)
             and not os.path.islink(final_out_mask_path_resampled)
+            and refinement_settings_match(output_folder, refinement_settings)
         ):
             logger.info(
                 f"Resuming: skipping Chimera resampling, using existing {final_out_mask_path_resampled}"
@@ -997,6 +1050,7 @@ if __name__ == "__main__":
         with mrcfile.open(final_out_mask_path_resampled, mode="r+") as mrc:
             mrc.set_data((mrc.data > 0.5).astype(np.float32))  # type: ignore[union-attr]
         logger.info("Re-binarized resampled mask at threshold 0.5")
+        write_refinement_settings(output_folder, refinement_settings)
     else:
         # Create a symlink to indicate no resampling was done
         final_out_mask_path_resampled = os.path.join(

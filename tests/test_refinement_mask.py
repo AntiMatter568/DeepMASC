@@ -84,3 +84,42 @@ def test_parser_has_include_nucleic_default_off():
     assert args.include_nucleic is False
     args = contour.build_parser().parse_args(["-i", "x.mrc", "-o", "out", "--include_nucleic"])
     assert args.include_nucleic is True
+
+
+def test_find_cryoread_prob_stage_first_then_top_level(tmp_path):
+    (tmp_path / "2nd_stage_detection").mkdir()
+    assert contour.find_cryoread_prob(str(tmp_path), "protein") is None
+    _write(tmp_path / "chain_protein_prob.mrc", np.zeros((2, 2, 2)))
+    assert contour.find_cryoread_prob(str(tmp_path), "protein").endswith("/chain_protein_prob.mrc")
+    _write(tmp_path / "2nd_stage_detection" / "chain_protein_prob.mrc", np.zeros((2, 2, 2)))
+    assert "2nd_stage_detection" in contour.find_cryoread_prob(str(tmp_path), "protein")
+
+
+def test_nucleic_probs_available(tmp_path):
+    assert not contour.nucleic_probs_available(str(tmp_path))
+    for cls in ("sugar", "phosphate"):
+        _write(tmp_path / f"chain_{cls}_prob.mrc", np.zeros((2, 2, 2)))
+    assert not contour.nucleic_probs_available(str(tmp_path))
+    _write(tmp_path / "chain_base_prob.mrc", np.zeros((2, 2, 2)))
+    assert contour.nucleic_probs_available(str(tmp_path))
+
+
+def test_refinement_settings_record_round_trip(tmp_path):
+    s = {"include_nucleic": True, "cutoff_prob": 0.3, "morph_radius": 3}
+    assert not contour.refinement_settings_match(str(tmp_path), s)      # no record yet
+    contour.write_refinement_settings(str(tmp_path), s)
+    assert contour.refinement_settings_match(str(tmp_path), s)
+    assert not contour.refinement_settings_match(str(tmp_path), {**s, "include_nucleic": False})
+    assert not contour.refinement_settings_match(str(tmp_path), {**s, "cutoff_prob": 0.5})
+
+
+def test_cleanup_refreshes_stale_top_level_class_maps(tmp_path):
+    stage = tmp_path / "2nd_stage_detection"
+    stage.mkdir()
+    for cls in ("protein", "sugar", "phosphate", "base"):
+        _write(stage / f"chain_{cls}_prob.mrc", np.full((2, 2, 2), 0.7))
+    _write(tmp_path / "chain_sugar_prob.mrc", np.full((2, 2, 2), 0.1))   # stale copy from an old run
+    contour._cleanup_cryoread_intermediates(str(tmp_path), keep_nucleic_classes=True)
+    assert not stage.exists()
+    got = contour.load_nucleic_probs(str(tmp_path))
+    assert all(np.allclose(v, 0.7) for v in got.values())
