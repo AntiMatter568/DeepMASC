@@ -1,0 +1,86 @@
+"""Tests for the CryoREAD refinement-mask binarisation and the --include_nucleic option."""
+import sys
+from pathlib import Path
+
+import mrcfile
+import numpy as np
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import contour  # noqa: E402
+
+
+def _probs(shape=(8, 8, 8)):
+    rng = np.random.default_rng(0)
+    return {k: rng.uniform(0, 1, shape).astype(np.float32)
+            for k in ("protein", "sugar", "phosphate", "base")}
+
+
+def test_protein_only_matches_old_rule():
+    p = _probs()
+    got = contour.binarize_refinement_probs(p["protein"], 0.3)
+    assert np.array_equal(got, p["protein"] > 0.3)
+
+
+def test_nucleic_union_adds_each_class_above_cutoff():
+    p = _probs()
+    nuc = {k: p[k] for k in ("sugar", "phosphate", "base")}
+    got = contour.binarize_refinement_probs(p["protein"], 0.3, nuc)
+    want = (p["protein"] > 0.3) | (p["sugar"] > 0.3) | (p["phosphate"] > 0.3) | (p["base"] > 0.3)
+    assert np.array_equal(got, want)
+
+
+def test_nucleic_voxel_without_protein_is_kept():
+    prot = np.zeros((4, 4, 4), np.float32)
+    sugar = np.zeros_like(prot)
+    sugar[1, 2, 3] = 0.9
+    nuc = {"sugar": sugar, "phosphate": np.zeros_like(prot), "base": np.zeros_like(prot)}
+    got = contour.binarize_refinement_probs(prot, 0.3, nuc)
+    assert got.sum() == 1 and got[1, 2, 3]
+
+
+def test_cutoff_is_strict_greater_than():
+    prot = np.full((2, 2, 2), 0.3, np.float32)
+    base = np.full((2, 2, 2), 0.3, np.float32)
+    nuc = {"sugar": np.zeros_like(prot), "phosphate": np.zeros_like(prot), "base": base}
+    assert not contour.binarize_refinement_probs(prot, 0.3, nuc).any()
+
+
+def test_shape_mismatch_raises():
+    prot = np.zeros((4, 4, 4), np.float32)
+    nuc = {"sugar": np.zeros((4, 4, 5), np.float32), "phosphate": np.zeros_like(prot),
+           "base": np.zeros_like(prot)}
+    with pytest.raises(ValueError):
+        contour.binarize_refinement_probs(prot, 0.3, nuc)
+
+
+def _write(path, arr):
+    with mrcfile.new(path, overwrite=True) as m:
+        m.set_data(arr.astype(np.float32))
+
+
+def test_load_nucleic_probs_prefers_stage_dir_then_top_level(tmp_path):
+    stage = tmp_path / "2nd_stage_detection"
+    stage.mkdir()
+    a = np.ones((3, 3, 3), np.float32)
+    _write(stage / "chain_sugar_prob.mrc", a * 0.1)
+    _write(tmp_path / "chain_sugar_prob.mrc", a * 0.9)          # stale top-level copy is ignored
+    _write(tmp_path / "chain_phosphate_prob.mrc", a * 0.2)      # only preserved copy exists
+    _write(stage / "chain_base_prob.mrc", a * 0.3)
+    got = contour.load_nucleic_probs(str(tmp_path))
+    assert set(got) == {"sugar", "phosphate", "base"}
+    assert np.allclose(got["sugar"], 0.1) and np.allclose(got["phosphate"], 0.2)
+
+
+def test_load_nucleic_probs_missing_class_raises(tmp_path):
+    (tmp_path / "2nd_stage_detection").mkdir()
+    _write(tmp_path / "2nd_stage_detection" / "chain_sugar_prob.mrc", np.zeros((2, 2, 2)))
+    with pytest.raises(FileNotFoundError):
+        contour.load_nucleic_probs(str(tmp_path))
+
+
+def test_parser_has_include_nucleic_default_off():
+    args = contour.build_parser().parse_args(["-i", "x.mrc", "-o", "out"])
+    assert args.include_nucleic is False
+    args = contour.build_parser().parse_args(["-i", "x.mrc", "-o", "out", "--include_nucleic"])
+    assert args.include_nucleic is True

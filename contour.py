@@ -90,7 +90,41 @@ def run_cryoREAD(
         return False
 
 
-def _cleanup_cryoread_intermediates(output_folder):
+# CryoREAD classes added to the refinement mask by --include_nucleic. Each is an independent
+# sigmoid probability; the base-type classes (A, UT, C, G) are subsumed by "base".
+NUCLEIC_CLASSES = ("sugar", "phosphate", "base")
+
+
+def binarize_refinement_probs(protein_prob, cutoff, nucleic_probs=None):
+    """Voxels whose protein probability exceeds `cutoff`; with `nucleic_probs`
+    ({class: array}), also voxels where any listed nucleic class exceeds `cutoff`."""
+    mask = protein_prob > cutoff
+    for name, prob in (nucleic_probs or {}).items():
+        if prob.shape != protein_prob.shape:
+            raise ValueError(f"{name} probability grid {prob.shape} != protein grid {protein_prob.shape}")
+        mask = mask | (prob > cutoff)
+    return mask
+
+
+def load_nucleic_probs(output_folder):
+    """Load CryoREAD's sugar, phosphate and base probability maps: from
+    2nd_stage_detection/ (fresh run) or the top-level copies preserved by
+    _cleanup_cryoread_intermediates. Raises FileNotFoundError if a class is missing."""
+    out = {}
+    for cls in NUCLEIC_CLASSES:
+        name = f"chain_{cls}_prob.mrc"
+        for cand in (os.path.join(output_folder, "2nd_stage_detection", name),
+                     os.path.join(output_folder, name)):
+            if os.path.exists(cand):
+                with mrcfile.open(cand, permissive=True) as m:
+                    out[cls] = m.data.copy()  # type: ignore[union-attr]
+                break
+        else:
+            raise FileNotFoundError(f"CryoREAD {cls} probability map not found in {output_folder}")
+    return out
+
+
+def _cleanup_cryoread_intermediates(output_folder, keep_nucleic_classes=False):
     """Remove CryoREAD intermediate prediction directories after refinement mask generation.
 
     The per-voxel protein-probability map (2nd_stage_detection/chain_protein_prob.mrc) is
@@ -139,6 +173,13 @@ def _cleanup_cryoread_intermediates(output_folder):
                 logger.info(f"Preserved nucleic-probability aggregate -> {nuc_dst}")
         except Exception as exc:
             logger.warning(f"Could not build nucleic-probability aggregate: {exc}")
+
+    if keep_nucleic_classes:  # --include_nucleic: keep what a --resume run needs
+        for cls in NUCLEIC_CLASSES:
+            src = os.path.join(stage, f"chain_{cls}_prob.mrc")
+            dst = os.path.join(output_folder, f"chain_{cls}_prob.mrc")
+            if os.path.exists(src) and not os.path.exists(dst):
+                shutil.copy2(src, dst)
 
     for dirname in ("1st_stage_detection", "2nd_stage_detection"):
         dirpath = os.path.join(output_folder, dirname)
@@ -680,7 +721,7 @@ def gmm_mask(
     return revised_contour, mask_percent
 
 
-if __name__ == "__main__":
+def build_parser():
     import argparse
 
     parser = argparse.ArgumentParser()
@@ -757,6 +798,18 @@ if __name__ == "__main__":
         help="Resume from existing GMM/CryoREAD outputs; skip steps whose outputs already exist",
     )
     parser.add_argument("--debug", action="store_true", help="Enable debug mode")
+    parser.add_argument(
+        "--include_nucleic",
+        action="store_true",
+        help="Refinement mask (-r): also keep voxels whose CryoREAD sugar, phosphate or base "
+        "probability exceeds --cutoff_prob, so nucleic-acid density is masked with the protein. "
+        "Default off (protein only).",
+    )
+    return parser
+
+
+if __name__ == "__main__":
+    parser = build_parser()
     args = parser.parse_args()
 
     # Validate that gpu_id is provided when refinement_mask is enabled
@@ -853,8 +906,9 @@ if __name__ == "__main__":
         # load the mask
         with mrcfile.open(cryoread_prob_path, permissive=True) as mrc:
             protein_prob = mrc.data.copy()  # type: ignore[union-attr]
-            # binarize the protein probability map
-            protein_prob = protein_prob > args.cutoff_prob
+            # binarize the protein probability map (plus nucleic classes with --include_nucleic)
+            nucleic = load_nucleic_probs(output_folder) if args.include_nucleic else None
+            protein_prob = binarize_refinement_probs(protein_prob, args.cutoff_prob, nucleic)
 
         # make morphological operations on the mask
         mask = opening(protein_prob.astype(bool), ball(args.morph_radius))
@@ -954,4 +1008,4 @@ if __name__ == "__main__":
 
     # Clean up CryoREAD intermediate prediction files
     if args.refinement_mask:
-        _cleanup_cryoread_intermediates(output_folder)
+        _cleanup_cryoread_intermediates(output_folder, keep_nucleic_classes=args.include_nucleic)
