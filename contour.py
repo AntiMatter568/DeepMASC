@@ -106,6 +106,19 @@ def binarize_refinement_probs(protein_prob, cutoff, nucleic_probs=None):
     return mask
 
 
+def rebinarize_mask_file(path, threshold=0.5):
+    """Binarise an MRC mask in place (value > threshold -> 1) and keep it a 3D volume.
+
+    Chimera writes the resampled mask with ispg 0 (image stack); mrcfile's set_data on such a
+    file resets mz to 1, so the z voxel size became the whole cell. Mark it a volume and restore
+    the voxel size read before rewriting."""
+    with mrcfile.open(path, mode="r+") as mrc:
+        voxel = mrc.voxel_size.copy()
+        mrc.header.ispg = 1  # type: ignore[union-attr]
+        mrc.set_data((mrc.data > threshold).astype(np.float32))  # type: ignore[union-attr]
+        mrc.voxel_size = voxel
+
+
 def find_cryoread_prob(output_folder, cls):
     """Path of CryoREAD's `cls` probability map: 2nd_stage_detection/ (fresh run) first,
     then the top-level copy preserved by _cleanup_cryoread_intermediates; None if absent."""
@@ -1047,8 +1060,7 @@ if __name__ == "__main__":
             else:
                 logger.info("Resampling completed successfully")
 
-        with mrcfile.open(final_out_mask_path_resampled, mode="r+") as mrc:
-            mrc.set_data((mrc.data > 0.5).astype(np.float32))  # type: ignore[union-attr]
+        rebinarize_mask_file(final_out_mask_path_resampled, 0.5)
         logger.info("Re-binarized resampled mask at threshold 0.5")
         write_refinement_settings(output_folder, refinement_settings)
     else:

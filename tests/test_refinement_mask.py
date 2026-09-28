@@ -123,3 +123,19 @@ def test_cleanup_refreshes_stale_top_level_class_maps(tmp_path):
     assert not stage.exists()
     got = contour.load_nucleic_probs(str(tmp_path))
     assert all(np.allclose(v, 0.7) for v in got.values())
+
+
+def test_rebinarize_keeps_volume_header(tmp_path):
+    # Chimera writes the resampled mask with ispg 0; re-binarising it with mrcfile in r+ mode
+    # used to reset mz to 1, which made the z voxel size equal the whole cell (e.g. 179 A).
+    f = tmp_path / "resampled.mrc"
+    with mrcfile.new(f) as m:
+        m.set_data(np.linspace(0, 1, 512, dtype=np.float32).reshape(8, 8, 8))
+        m.voxel_size = 1.245
+        m.header.ispg = 0
+    contour.rebinarize_mask_file(str(f), 0.5)
+    with mrcfile.open(f) as m:
+        assert (int(m.header.mx), int(m.header.my), int(m.header.mz)) == (8, 8, 8)
+        assert np.allclose([m.voxel_size.x, m.voxel_size.y, m.voxel_size.z], 1.245)
+        assert set(np.unique(m.data)) <= {0.0, 1.0}
+        assert int((m.data > 0).sum()) == int((np.linspace(0, 1, 512) > 0.5).sum())
