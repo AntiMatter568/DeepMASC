@@ -74,7 +74,7 @@ For installation instructions, see [module/INSTALL.md](module/INSTALL.md).
 * `-d, --mask_diameter`: The diameter of the mask in percentage to the shortest dimension of the map (from 0 to 100), set to 0 to disable (default: 95)
 * `-a, --aggressive`: Use more aggressive mask cutoff when using GMM mask (default: False)
 * `-c, --cutoff_prob`: The cutoff probability for the mask if using CryoREAD mask (default: 0.3)
-* `--include_nucleic`: With `-r`, also keep voxels where CryoREAD's sugar, phosphate or base probability exceeds `--cutoff_prob`, so nucleic-acid density in protein–nucleic complexes is masked with the protein. Ignored (with a warning) without `-r` (default: False)
+* `--include_nucleic`: With `-r`, also keep voxels where CryoREAD's sugar, phosphate or base probability exceeds `--cutoff_prob`, so nucleic-acid density in protein–nucleic complexes is masked with the protein. These voxels are added after the opening/closing of the protein mask (an opening would remove the thin sugar–phosphate backbone) and before the density-contour cut. Ignored (with a warning) without `-r` (default: False)
 * `--resume`: Reuse existing GMM/CryoREAD outputs in the output folder; the resampled mask is reused only if `refinement_mask_settings.json` records the same `--include_nucleic`, `--cutoff_prob` and `--morph_radius` (default: False)
 * `--debug`: Enable debug mode (default: False)
 

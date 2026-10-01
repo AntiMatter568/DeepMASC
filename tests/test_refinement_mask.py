@@ -16,34 +16,45 @@ def _probs(shape=(8, 8, 8)):
             for k in ("protein", "sugar", "phosphate", "base")}
 
 
+def _open_close(m, r=3):
+    from skimage.morphology import ball, closing, opening
+    return closing(opening(m.astype(bool), ball(r)), ball(r))
+
+
 def test_protein_only_matches_old_rule():
-    p = _probs()
-    got = contour.binarize_refinement_probs(p["protein"], 0.3)
-    assert np.array_equal(got, p["protein"] > 0.3)
+    # option off: protein > cutoff, then opening and closing, exactly as shipped
+    p = _probs((16, 16, 16))
+    got = contour.build_refinement_mask(p["protein"], 0.3, 3)
+    assert np.array_equal(got, _open_close(p["protein"] > 0.3))
+
+
+def test_nucleic_voxels_are_added_after_the_morphology():
+    # a one-voxel-wide strand: the opening would erase it as protein, but as nucleic it stays
+    prot = np.zeros((20, 20, 20), np.float32)
+    prot[5:15, 5:15, 5:15] = 0.9                       # a block that survives the opening
+    strand = np.zeros_like(prot)
+    strand[10, 10, 15:19] = 0.9                        # thin line next to it
+    nuc = {"sugar": np.zeros_like(prot), "phosphate": strand, "base": np.zeros_like(prot)}
+    as_protein = contour.build_refinement_mask(np.maximum(prot, strand), 0.3, 3)
+    with_nucleic = contour.build_refinement_mask(prot, 0.3, 3, nuc)
+    assert not as_protein[10, 10, 16:19].any()          # the strand is erased beyond the block's rim
+    assert with_nucleic[10, 10, 15:19].all()
+    assert np.array_equal(with_nucleic & ~(strand > 0.3), contour.build_refinement_mask(prot, 0.3, 3))
 
 
 def test_nucleic_union_adds_each_class_above_cutoff():
-    p = _probs()
+    p = _probs((16, 16, 16))
     nuc = {k: p[k] for k in ("sugar", "phosphate", "base")}
-    got = contour.binarize_refinement_probs(p["protein"], 0.3, nuc)
-    want = (p["protein"] > 0.3) | (p["sugar"] > 0.3) | (p["phosphate"] > 0.3) | (p["base"] > 0.3)
+    got = contour.build_refinement_mask(p["protein"], 0.3, 3, nuc)
+    want = _open_close(p["protein"] > 0.3) | (p["sugar"] > 0.3) | (p["phosphate"] > 0.3) | (p["base"] > 0.3)
     assert np.array_equal(got, want)
 
 
-def test_nucleic_voxel_without_protein_is_kept():
-    prot = np.zeros((4, 4, 4), np.float32)
-    sugar = np.zeros_like(prot)
-    sugar[1, 2, 3] = 0.9
-    nuc = {"sugar": sugar, "phosphate": np.zeros_like(prot), "base": np.zeros_like(prot)}
-    got = contour.binarize_refinement_probs(prot, 0.3, nuc)
-    assert got.sum() == 1 and got[1, 2, 3]
-
-
 def test_cutoff_is_strict_greater_than():
-    prot = np.full((2, 2, 2), 0.3, np.float32)
-    base = np.full((2, 2, 2), 0.3, np.float32)
+    prot = np.full((8, 8, 8), 0.3, np.float32)
+    base = np.full((8, 8, 8), 0.3, np.float32)
     nuc = {"sugar": np.zeros_like(prot), "phosphate": np.zeros_like(prot), "base": base}
-    assert not contour.binarize_refinement_probs(prot, 0.3, nuc).any()
+    assert not contour.build_refinement_mask(prot, 0.3, 3, nuc).any()
 
 
 def test_shape_mismatch_raises():
@@ -51,7 +62,7 @@ def test_shape_mismatch_raises():
     nuc = {"sugar": np.zeros((4, 4, 5), np.float32), "phosphate": np.zeros_like(prot),
            "base": np.zeros_like(prot)}
     with pytest.raises(ValueError):
-        contour.binarize_refinement_probs(prot, 0.3, nuc)
+        contour.build_refinement_mask(prot, 0.3, 3, nuc)
 
 
 def _write(path, arr):
@@ -139,3 +150,11 @@ def test_rebinarize_keeps_volume_header(tmp_path):
         assert np.allclose([m.voxel_size.x, m.voxel_size.y, m.voxel_size.z], 1.245)
         assert set(np.unique(m.data)) <= {0.0, 1.0}
         assert int((m.data > 0).sum()) == int((np.linspace(0, 1, 512) > 0.5).sum())
+
+
+def test_resume_does_not_reuse_masks_from_the_first_nucleic_rule(tmp_path):
+    old = {"include_nucleic": True, "cutoff_prob": 0.3, "morph_radius": 3}   # first version's record
+    contour.write_refinement_settings(str(tmp_path), old)
+    assert not contour.refinement_settings_match(str(tmp_path), contour.refinement_settings_for(True, 0.3, 3))
+    off = contour.refinement_settings_for(False, 0.3, 3)
+    assert off == {"include_nucleic": False, "cutoff_prob": 0.3, "morph_radius": 3}   # option-off record unchanged

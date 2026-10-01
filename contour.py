@@ -95,13 +95,20 @@ def run_cryoREAD(
 NUCLEIC_CLASSES = ("sugar", "phosphate", "base")
 
 
-def binarize_refinement_probs(protein_prob, cutoff, nucleic_probs=None):
-    """Voxels whose protein probability exceeds `cutoff`; with `nucleic_probs`
-    ({class: array}), also voxels where any listed nucleic class exceeds `cutoff`."""
-    mask = protein_prob > cutoff
+def build_refinement_mask(protein_prob, cutoff, morph_radius, nucleic_probs=None):
+    """Refinement mask before the density-contour cut.
+
+    Voxels whose protein probability exceeds `cutoff`, cleaned by an opening then a closing
+    with ball(morph_radius) (the shipped behaviour). With `nucleic_probs` ({class: array}),
+    voxels where any nucleic class exceeds `cutoff` are added after the morphology: an opening
+    removes anything narrower than the ball, which includes the sugar-phosphate backbone, so the
+    nucleic classes are not passed through it."""
     for name, prob in (nucleic_probs or {}).items():
         if prob.shape != protein_prob.shape:
             raise ValueError(f"{name} probability grid {prob.shape} != protein grid {protein_prob.shape}")
+    mask = opening((protein_prob > cutoff).astype(bool), ball(morph_radius))
+    mask = closing(mask.astype(bool), ball(morph_radius))
+    for prob in (nucleic_probs or {}).values():
         mask = mask | (prob > cutoff)
     return mask
 
@@ -161,6 +168,20 @@ def write_refinement_settings(output_folder, settings):
 
     with open(os.path.join(output_folder, REFINEMENT_SETTINGS_FILE), "w") as fh:
         json.dump(settings, fh, sort_keys=True)
+
+
+def refinement_settings_for(include_nucleic, cutoff_prob, morph_radius):
+    """Settings recorded next to a resampled refinement mask, so --resume reuses it only when
+    they match. With nucleic classes the rule is recorded too: masks made by the first version
+    of the option (nucleic classes passed through the morphology) must not be reused."""
+    settings = {
+        "include_nucleic": bool(include_nucleic),
+        "cutoff_prob": float(cutoff_prob),
+        "morph_radius": int(morph_radius),
+    }
+    if include_nucleic:
+        settings["nucleic_rule"] = "added_after_morphology"
+    return settings
 
 
 def refinement_settings_match(output_folder, settings):
@@ -966,13 +987,10 @@ if __name__ == "__main__":
         # load the mask
         with mrcfile.open(cryoread_prob_path, permissive=True) as mrc:
             protein_prob = mrc.data.copy()  # type: ignore[union-attr]
-        # binarize the protein probability map (plus nucleic classes with --include_nucleic)
+        # binarize the protein probability map and clean it with opening/closing; with
+        # --include_nucleic, add the nucleic classes after the morphology
         nucleic = load_nucleic_probs(output_folder) if args.include_nucleic else None
-        refine_mask = binarize_refinement_probs(protein_prob, args.cutoff_prob, nucleic)
-
-        # make morphological operations on the mask
-        mask = opening(refine_mask.astype(bool), ball(args.morph_radius))
-        mask = closing(mask.astype(bool), ball(args.morph_radius))
+        mask = build_refinement_mask(protein_prob, args.cutoff_prob, args.morph_radius, nucleic)
 
         # Density-contour fix: CryoREAD predicts protein-probability over the whole
         # density>0 region (segment_map runs with contour=0), not the input contour,
@@ -1017,11 +1035,9 @@ if __name__ == "__main__":
         final_out_mask_path_resampled = os.path.join(
             output_folder, "prot_mask_final_resampled.mrc"
         )
-        refinement_settings = {
-            "include_nucleic": bool(args.include_nucleic),
-            "cutoff_prob": float(args.cutoff_prob),
-            "morph_radius": int(args.morph_radius),
-        }
+        refinement_settings = refinement_settings_for(
+            args.include_nucleic, args.cutoff_prob, args.morph_radius
+        )
         if (
             args.resume
             and os.path.exists(final_out_mask_path_resampled)
