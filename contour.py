@@ -153,20 +153,22 @@ def load_input_segment(output_folder):
         return mrc.data.copy()  # type: ignore[union-attr]
 
 
-def density_cut_variants(mask, segment, contour, piece_rule=False):
+def density_cut_variants(mask, segment, contour, piece_rule):
     """(cut mask, piece-rule mask or None), both from the same pre-cut mask. Without a usable
-    segment (missing, or on another grid) the cut is skipped with a warning, as shipped, and
-    both variants are the uncut mask."""
+    segment (missing, or on another grid) the cut is skipped with a warning, as shipped, and no
+    piece-rule mask is made: an uncut mask is not a piece-rule mask."""
     if segment is None:
         logger.warning("input_segment.mrc not found; skipping density-contour fix")
-        return mask, (mask if piece_rule else None)
-    if segment.shape != mask.shape:
+    elif segment.shape != mask.shape:
         logger.warning(
             f"input_segment grid {segment.shape} != mask grid {mask.shape}; skipping density-contour fix"
         )
-        return mask, (mask if piece_rule else None)
-    cut = apply_density_cut(mask, segment, contour)
-    return cut, (apply_piece_rule(mask, segment, contour) if piece_rule else None)
+    else:
+        piece = apply_piece_rule(mask, segment, contour) if piece_rule else None
+        return apply_density_cut(mask, segment, contour), piece
+    if piece_rule:
+        logger.warning("piece-rule variant not written: no usable input_segment.mrc")
+    return mask, None
 
 
 def rebinarize_mask_file(path, threshold=0.5):
@@ -219,10 +221,10 @@ def load_nucleic_probs(output_folder):
 REFINEMENT_SETTINGS_FILE = "refinement_mask_settings.json"
 
 
-def write_refinement_settings(output_folder, settings, filename=REFINEMENT_SETTINGS_FILE):
+def write_refinement_settings(output_folder, settings, settings_file=REFINEMENT_SETTINGS_FILE):
     import json
 
-    with open(os.path.join(output_folder, filename), "w") as fh:
+    with open(os.path.join(output_folder, settings_file), "w") as fh:
         json.dump(settings, fh, sort_keys=True)
 
 
@@ -242,7 +244,7 @@ def refinement_settings_for(include_nucleic, cutoff_prob, morph_radius):
 
 # Record for the piece-rule variant (--piece_rule), kept apart from the primary record so the
 # option does not change what --resume decides about prot_mask_final_resampled.mrc.
-PIECE_SETTINGS_FILE = "refinement_mask_piece_settings.json"
+REFINEMENT_PIECE_SETTINGS_FILE = "refinement_mask_piece_settings.json"
 
 
 def piece_rule_settings_for(include_nucleic, cutoff_prob, morph_radius):
@@ -250,14 +252,24 @@ def piece_rule_settings_for(include_nucleic, cutoff_prob, morph_radius):
     return {**refinement_settings_for(include_nucleic, cutoff_prob, morph_radius), "density_rule": "piece_26"}
 
 
-def refinement_settings_match(output_folder, settings, filename=REFINEMENT_SETTINGS_FILE):
+def refinement_settings_match(output_folder, settings, settings_file=REFINEMENT_SETTINGS_FILE):
     import json
 
-    path = os.path.join(output_folder, filename)
+    path = os.path.join(output_folder, settings_file)
     if not os.path.exists(path):
         return False
     with open(path) as fh:
         return json.load(fh) == settings
+
+
+def remove_piece_outputs(output_folder):
+    """Delete the piece-rule outputs and their record, so a run that makes no piece-rule mask
+    does not leave one from an earlier run next to its primary mask."""
+    for name in (PIECE_MASK_FILE, PIECE_MASK_RESAMPLED_FILE, REFINEMENT_PIECE_SETTINGS_FILE):
+        path = os.path.join(output_folder, name)
+        if os.path.lexists(path):
+            os.remove(path)
+            logger.info(f"Removed piece-rule output from an earlier run: {path}")
 
 
 def resample_refinement_mask(mask_path, input_map_path, resampled_path, settings, settings_file, resume):
@@ -1010,6 +1022,9 @@ if __name__ == "__main__":
         logger.warning("--include_nucleic only affects the refinement mask (-r); ignored without -r")
     if args.piece_rule and not args.refinement_mask:
         logger.warning("--piece_rule only affects the refinement mask (-r); ignored without -r")
+    if args.piece_rule and args.refinement_mask and args.aggressive:
+        parser.error("--piece_rule keeps pieces holding a voxel above the conservative contour; "
+                     "it cannot be combined with -a/--aggressive")
 
     # Validate that gpu_id is provided when refinement_mask is enabled
     if args.refinement_mask and args.gpu_id is None:
@@ -1026,6 +1041,8 @@ if __name__ == "__main__":
 
     final_out_mask_path = os.path.join(args.output_folder, "prot_mask_final.mrc")
     piece_out_mask_path = os.path.join(args.output_folder, PIECE_MASK_FILE)
+    piece_mask = None
+    cryoread_ran = False
 
     input_map_path = os.path.abspath(args.input_map_path)
     output_folder = os.path.abspath(args.output_folder)
@@ -1107,6 +1124,7 @@ if __name__ == "__main__":
                 logger.error("CryoREAD failed to run, please check the log file")
                 exit(1)
             cryoread_prob_path = prob_in_stage
+            cryoread_ran = True
 
         # load the mask
         with mrcfile.open(cryoread_prob_path, permissive=True) as mrc:
@@ -1126,6 +1144,8 @@ if __name__ == "__main__":
         mask, piece_mask = density_cut_variants(
             mask, load_input_segment(output_folder), revised_contour, piece_rule=args.piece_rule
         )
+        if piece_mask is None:
+            remove_piece_outputs(output_folder)
 
         # save the mask. Use mask_protein.mrc as header source (NOT input.mrc):
         # mask_protein.mrc has the correct crop-offset origin propagated from
@@ -1147,8 +1167,10 @@ if __name__ == "__main__":
                 os.path.join(output_folder, "prot_mask.mrc"), final_out_mask_path
             )
 
-    # Resample the final mask to match the original input map when refinement_mask is enabled
+    # Resample the final mask to match the original input map when refinement_mask is enabled.
+    # A resampled mask is reused on --resume only if CryoREAD did not run again in this call.
     if args.refinement_mask:
+        reuse_resampled = args.resume and not cryoread_ran
         final_out_mask_path_resampled = os.path.join(
             output_folder, "prot_mask_final_resampled.mrc"
         )
@@ -1158,16 +1180,16 @@ if __name__ == "__main__":
             final_out_mask_path_resampled,
             refinement_settings_for(args.include_nucleic, args.cutoff_prob, args.morph_radius),
             REFINEMENT_SETTINGS_FILE,
-            args.resume,
+            reuse_resampled,
         )
-        if args.piece_rule:
+        if piece_mask is not None:
             resample_refinement_mask(
                 piece_out_mask_path,
                 input_map_path,
                 os.path.join(output_folder, PIECE_MASK_RESAMPLED_FILE),
                 piece_rule_settings_for(args.include_nucleic, args.cutoff_prob, args.morph_radius),
-                PIECE_SETTINGS_FILE,
-                args.resume,
+                REFINEMENT_PIECE_SETTINGS_FILE,
+                reuse_resampled,
             )
     else:
         # Create a symlink to indicate no resampling was done

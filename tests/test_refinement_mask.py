@@ -1,4 +1,5 @@
-"""Tests for the CryoREAD refinement-mask binarisation and the --include_nucleic option."""
+"""Tests for the CryoREAD refinement-mask binarisation, the --include_nucleic option and the
+--piece_rule variant of the density-contour cut."""
 import sys
 from pathlib import Path
 
@@ -160,7 +161,7 @@ def test_resume_does_not_reuse_masks_from_the_first_nucleic_rule(tmp_path):
     assert off == {"include_nucleic": False, "cutoff_prob": 0.3, "morph_radius": 3}   # option-off record unchanged
 
 
-# ---- density cut at c and the piece rule (--piece_rule, ticket 24) ----
+# ---- density-contour cut and the piece rule (--piece_rule) ----
 
 def _two_pieces():
     # pre-cut mask with two pieces: A holds one voxel above c = 0.5, B's best voxel equals c
@@ -235,11 +236,11 @@ def test_density_cut_variants_on_returns_both_from_one_mask():
 
 @pytest.mark.parametrize("seg", [None, np.zeros((12, 12, 13), np.float32)])
 def test_density_cut_variants_without_a_usable_segment_skip_the_cut(seg):
-    # shipped behaviour: no input_segment.mrc, or one on another grid -> warn and keep the uncut mask
+    # shipped behaviour: no input_segment.mrc, or one on another grid -> warn and keep the uncut
+    # mask; the piece rule cannot be applied either, and an uncut mask is not a piece-rule mask
     mask, _ = _two_pieces()
     cut, piece = contour.density_cut_variants(mask, seg, 0.5, piece_rule=True)
-    assert piece is not None
-    assert np.array_equal(cut, mask) and np.array_equal(piece, mask)
+    assert np.array_equal(cut, mask) and piece is None
 
 
 def test_load_input_segment(tmp_path):
@@ -266,10 +267,10 @@ def test_piece_rule_settings_have_their_own_record(tmp_path):
     primary = contour.refinement_settings_for(False, 0.3, 3)
     piece = contour.piece_rule_settings_for(False, 0.3, 3)
     contour.write_refinement_settings(str(tmp_path), primary)
-    assert not contour.refinement_settings_match(str(tmp_path), piece, contour.PIECE_SETTINGS_FILE)
-    contour.write_refinement_settings(str(tmp_path), piece, contour.PIECE_SETTINGS_FILE)
+    assert not contour.refinement_settings_match(str(tmp_path), piece, contour.REFINEMENT_PIECE_SETTINGS_FILE)
+    contour.write_refinement_settings(str(tmp_path), piece, contour.REFINEMENT_PIECE_SETTINGS_FILE)
     assert contour.refinement_settings_match(str(tmp_path), primary)
-    assert contour.refinement_settings_match(str(tmp_path), piece, contour.PIECE_SETTINGS_FILE)
+    assert contour.refinement_settings_match(str(tmp_path), piece, contour.REFINEMENT_PIECE_SETTINGS_FILE)
 
 
 def _fake_chimera(calls):
@@ -293,13 +294,14 @@ def test_resample_refinement_mask_resamples_rebinarises_and_records(tmp_path, mo
     monkeypatch.setattr(contour, "run_subprocess_realtime", _fake_chimera(calls))
     src, out = tmp_path / "prot_mask_piece.mrc", tmp_path / "prot_mask_piece_resampled.mrc"
     _write(src, np.pad(np.ones((2, 2, 2)), 1))
-    s = contour.piece_rule_settings_for(False, 0.3, 3)
-    contour.resample_refinement_mask(str(src), "map.mrc", str(out), s, contour.PIECE_SETTINGS_FILE, resume=False)
+    settings = contour.piece_rule_settings_for(False, 0.3, 3)
+    contour.resample_refinement_mask(str(src), "map.mrc", str(out), settings, contour.REFINEMENT_PIECE_SETTINGS_FILE,
+                                     resume=False)
     assert len(calls) == 1 and calls[0][:2] == ["chimera", "--nogui"] and calls[0][-2] == "map.mrc"
     with mrcfile.open(out) as m:
         assert m.data is not None
         assert set(np.unique(m.data)) == {0.0, 1.0} and int(m.data.sum()) == 8
-    assert contour.refinement_settings_match(str(tmp_path), s, contour.PIECE_SETTINGS_FILE)
+    assert contour.refinement_settings_match(str(tmp_path), settings, contour.REFINEMENT_PIECE_SETTINGS_FILE)
     assert not (tmp_path / contour.REFINEMENT_SETTINGS_FILE).exists()      # primary record untouched
 
 
@@ -308,12 +310,14 @@ def test_resample_refinement_mask_resume_reuses_only_a_matching_record(tmp_path,
     monkeypatch.setattr(contour, "run_subprocess_realtime", _fake_chimera(calls))
     src, out = tmp_path / "prot_mask_piece.mrc", tmp_path / "prot_mask_piece_resampled.mrc"
     _write(src, np.pad(np.ones((2, 2, 2)), 1))
-    s = contour.piece_rule_settings_for(False, 0.3, 3)
-    contour.resample_refinement_mask(str(src), "map.mrc", str(out), s, contour.PIECE_SETTINGS_FILE, resume=True)
-    contour.resample_refinement_mask(str(src), "map.mrc", str(out), s, contour.PIECE_SETTINGS_FILE, resume=True)
+    settings = contour.piece_rule_settings_for(False, 0.3, 3)
+    for _ in range(2):
+        contour.resample_refinement_mask(str(src), "map.mrc", str(out), settings,
+                                         contour.REFINEMENT_PIECE_SETTINGS_FILE, resume=True)
     assert len(calls) == 1                                                   # second call reused
-    s2 = contour.piece_rule_settings_for(False, 0.5, 3)
-    contour.resample_refinement_mask(str(src), "map.mrc", str(out), s2, contour.PIECE_SETTINGS_FILE, resume=True)
+    other_cutoff = contour.piece_rule_settings_for(False, 0.5, 3)
+    contour.resample_refinement_mask(str(src), "map.mrc", str(out), other_cutoff,
+                                     contour.REFINEMENT_PIECE_SETTINGS_FILE, resume=True)
     assert len(calls) == 2                                                   # settings changed
 
 
@@ -325,3 +329,13 @@ def test_resample_refinement_mask_raises_when_chimera_fails(tmp_path, monkeypatc
         contour.resample_refinement_mask(str(src), "map.mrc", str(tmp_path / "o.mrc"),
                                          contour.refinement_settings_for(False, 0.3, 3),
                                          contour.REFINEMENT_SETTINGS_FILE, resume=False)
+
+
+def test_remove_piece_outputs_leaves_the_primary_mask(tmp_path):
+    names = [contour.PIECE_MASK_FILE, contour.PIECE_MASK_RESAMPLED_FILE, contour.REFINEMENT_PIECE_SETTINGS_FILE]
+    for n in names + ["prot_mask_final.mrc", "prot_mask_final_resampled.mrc", contour.REFINEMENT_SETTINGS_FILE]:
+        (tmp_path / n).write_text("x")
+    contour.remove_piece_outputs(str(tmp_path))
+    assert not any((tmp_path / n).exists() for n in names)
+    assert (tmp_path / "prot_mask_final.mrc").exists() and (tmp_path / contour.REFINEMENT_SETTINGS_FILE).exists()
+    contour.remove_piece_outputs(str(tmp_path))                             # nothing left: no error
