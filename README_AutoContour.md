@@ -75,7 +75,8 @@ For installation instructions, see [module/INSTALL.md](module/INSTALL.md).
 * `-a, --aggressive`: Use more aggressive mask cutoff when using GMM mask (default: False)
 * `-c, --cutoff_prob`: The cutoff probability for the mask if using CryoREAD mask (default: 0.3)
 * `--include_nucleic`: With `-r`, also keep voxels where CryoREAD's sugar, phosphate or base probability exceeds `--cutoff_prob`, so nucleic-acid density in protein–nucleic complexes is masked with the protein. These voxels are added after the opening/closing of the protein mask (an opening would remove the thin sugar–phosphate backbone) and before the density-contour cut. Ignored (with a warning) without `-r` (default: False)
-* `--resume`: Reuse existing GMM/CryoREAD outputs in the output folder; the resampled mask is reused only if `refinement_mask_settings.json` records the same `--include_nucleic`, `--cutoff_prob` and `--morph_radius` (default: False)
+* `--piece_rule`: With `-r`, also write the piece-rule variant of the refinement mask (`prot_mask_piece.mrc`, `prot_mask_piece_resampled.mrc`) from the same CryoREAD run. The primary mask drops every voxel at or below the VBGMM contour (the density-contour cut); the piece rule instead keeps, whole, every 26-connected piece of the uncut mask that holds at least one voxel above the contour, and drops the other pieces. The primary mask is unchanged by this option. Ignored (with a warning) without `-r` (default: False)
+* `--resume`: Reuse existing GMM/CryoREAD outputs in the output folder; the resampled mask is reused only if `refinement_mask_settings.json` records the same `--include_nucleic`, `--cutoff_prob` and `--morph_radius` (default: False). The resampled piece-rule mask has its own record, `refinement_mask_piece_settings.json`.
 * `--debug`: Enable debug mode (default: False)
 
 ### Examples
@@ -191,6 +192,8 @@ When using `--refinement_mask`, additional files are generated:
 | 2nd_stage_detection/chain_phosphate_prob.mrc | Phosphate probability map from CryoREAD                                                      |
 | 2nd_stage_detection/chain_sugar_prob.mrc     | Sugar probability map from CryoREAD                                                          |
 | CCC_FSC05.txt                             | Cross-Correlation between input map and masked volume and FSC 0.5 cutoff value from CryoREAD |
+| prot_mask_piece.mrc                       | Piece-rule variant of the refinement mask on the CryoREAD grid (with `--piece_rule`)          |
+| prot_mask_piece_resampled.mrc             | Piece-rule variant resampled to the original input map (with `--piece_rule`)                 |
 
 </details>
 

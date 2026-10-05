@@ -9,7 +9,7 @@ import subprocess
 from skimage.morphology import ball, opening, closing  # type: ignore[import-not-found]
 from skimage.filters import rank  # type: ignore[import-not-found]
 from skimage.util import img_as_ubyte  # type: ignore[import-not-found]
-from scipy.ndimage import zoom
+from scipy.ndimage import label, zoom
 
 import matplotlib.pyplot as plt
 import matplotlib
@@ -113,6 +113,62 @@ def build_refinement_mask(protein_prob, cutoff, morph_radius, nucleic_probs=None
     return mask
 
 
+# Connectivity of the piece rule (--piece_rule): 26 (faces, edges and corners).
+PIECE_RULE_STRUCTURE = np.ones((3, 3, 3), bool)
+
+# Outputs of the piece-rule variant, written beside prot_mask_final*.mrc.
+PIECE_MASK_FILE = "prot_mask_piece.mrc"
+PIECE_MASK_RESAMPLED_FILE = "prot_mask_piece_resampled.mrc"
+
+
+def _check_segment_grid(mask, segment):
+    if segment.shape != mask.shape:
+        raise ValueError(f"input_segment grid {segment.shape} != mask grid {mask.shape}")
+
+
+def apply_density_cut(mask, segment, contour):
+    """The shipped density-contour cut: keep the mask voxels whose input_segment value exceeds
+    `contour` (the VBGMM contour CryoREAD ran with)."""
+    _check_segment_grid(mask, segment)
+    return np.asarray(mask, bool) & (segment > contour)
+
+
+def apply_piece_rule(mask, segment, contour):
+    """Piece rule (--piece_rule): keep, whole, every 26-connected piece of `mask` that holds at
+    least one voxel whose input_segment value exceeds `contour`, and drop the other pieces.
+    Unlike the cut, a kept piece keeps its voxels at or below the contour."""
+    _check_segment_grid(mask, segment)
+    mask = np.asarray(mask, bool)
+    labels, _ = label(mask, structure=PIECE_RULE_STRUCTURE)  # type: ignore[misc]
+    keep = np.unique(labels[mask & (segment > contour)])
+    return np.isin(labels, keep[keep > 0])
+
+
+def load_input_segment(output_folder):
+    """CryoREAD's input_segment.mrc (the map it segmented), or None if absent."""
+    path = os.path.join(output_folder, "input_segment.mrc")
+    if not os.path.exists(path):
+        return None
+    with mrcfile.open(path, permissive=True) as mrc:
+        return mrc.data.copy()  # type: ignore[union-attr]
+
+
+def density_cut_variants(mask, segment, contour, piece_rule=False):
+    """(cut mask, piece-rule mask or None), both from the same pre-cut mask. Without a usable
+    segment (missing, or on another grid) the cut is skipped with a warning, as shipped, and
+    both variants are the uncut mask."""
+    if segment is None:
+        logger.warning("input_segment.mrc not found; skipping density-contour fix")
+        return mask, (mask if piece_rule else None)
+    if segment.shape != mask.shape:
+        logger.warning(
+            f"input_segment grid {segment.shape} != mask grid {mask.shape}; skipping density-contour fix"
+        )
+        return mask, (mask if piece_rule else None)
+    cut = apply_density_cut(mask, segment, contour)
+    return cut, (apply_piece_rule(mask, segment, contour) if piece_rule else None)
+
+
 def rebinarize_mask_file(path, threshold=0.5):
     """Binarise an MRC mask in place (value > threshold -> 1) and keep it a 3D volume.
 
@@ -163,10 +219,10 @@ def load_nucleic_probs(output_folder):
 REFINEMENT_SETTINGS_FILE = "refinement_mask_settings.json"
 
 
-def write_refinement_settings(output_folder, settings):
+def write_refinement_settings(output_folder, settings, filename=REFINEMENT_SETTINGS_FILE):
     import json
 
-    with open(os.path.join(output_folder, REFINEMENT_SETTINGS_FILE), "w") as fh:
+    with open(os.path.join(output_folder, filename), "w") as fh:
         json.dump(settings, fh, sort_keys=True)
 
 
@@ -184,14 +240,71 @@ def refinement_settings_for(include_nucleic, cutoff_prob, morph_radius):
     return settings
 
 
-def refinement_settings_match(output_folder, settings):
+# Record for the piece-rule variant (--piece_rule), kept apart from the primary record so the
+# option does not change what --resume decides about prot_mask_final_resampled.mrc.
+PIECE_SETTINGS_FILE = "refinement_mask_piece_settings.json"
+
+
+def piece_rule_settings_for(include_nucleic, cutoff_prob, morph_radius):
+    """Settings recorded next to the resampled piece-rule mask: the primary record plus the rule."""
+    return {**refinement_settings_for(include_nucleic, cutoff_prob, morph_radius), "density_rule": "piece_26"}
+
+
+def refinement_settings_match(output_folder, settings, filename=REFINEMENT_SETTINGS_FILE):
     import json
 
-    path = os.path.join(output_folder, REFINEMENT_SETTINGS_FILE)
+    path = os.path.join(output_folder, filename)
     if not os.path.exists(path):
         return False
     with open(path) as fh:
         return json.load(fh) == settings
+
+
+def resample_refinement_mask(mask_path, input_map_path, resampled_path, settings, settings_file, resume):
+    """Resample a refinement mask onto the input map's grid with Chimera, re-binarise it at 0.5
+    and record the settings it was made with in `settings_file` (next to `resampled_path`).
+    With `resume`, an existing resampled file (not a symlink) whose record matches `settings`
+    is reused instead of resampled again."""
+    output_folder = os.path.dirname(os.path.abspath(resampled_path))
+    if (
+        resume
+        and os.path.exists(resampled_path)
+        and not os.path.islink(resampled_path)
+        and refinement_settings_match(output_folder, settings, settings_file)
+    ):
+        logger.info(f"Resuming: skipping Chimera resampling, using existing {resampled_path}")
+    else:
+        resample_script_path = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "resample_chimera.py"
+        )
+        cmd = [
+            "chimera",
+            "--nogui",
+            resample_script_path,
+            mask_path,
+            input_map_path,
+            resampled_path,
+        ]
+        logger.info(f"Running chimera resampling command: {' '.join(cmd)}")
+        try:
+            exit_code = run_subprocess_realtime(
+                cmd, timeout=1200
+            )  # 20 minutes timeout for Chimera (large maps resample slowly)
+        except subprocess.TimeoutExpired:
+            logger.error("Chimera resampling timed out after 1200 seconds")
+            raise ValueError("# Logical Error: Chimera resampling timed out")
+
+        if exit_code != 0:
+            logger.error(f"Chimera failed with exit code {exit_code}")
+            raise ValueError(
+                f"# Logical Error: Chimera failed with exit code {exit_code}"
+            )
+        else:
+            logger.info("Resampling completed successfully")
+
+    rebinarize_mask_file(resampled_path, 0.5)
+    logger.info("Re-binarized resampled mask at threshold 0.5")
+    write_refinement_settings(output_folder, settings, settings_file)
 
 
 def _cleanup_cryoread_intermediates(output_folder, keep_nucleic_classes=False):
@@ -878,6 +991,14 @@ def build_parser():
         "probability exceeds --cutoff_prob, so nucleic-acid density is masked with the protein. "
         "Default off (protein only).",
     )
+    parser.add_argument(
+        "--piece_rule",
+        action="store_true",
+        help="Refinement mask (-r): also write the piece-rule variant (prot_mask_piece.mrc and "
+        "prot_mask_piece_resampled.mrc). Instead of dropping the voxels at or below the VBGMM "
+        "contour, it keeps, whole, every 26-connected piece of the uncut mask that holds a voxel "
+        "above it. The primary mask (prot_mask_final*.mrc) is unchanged. Default off.",
+    )
     return parser
 
 
@@ -887,6 +1008,8 @@ if __name__ == "__main__":
 
     if args.include_nucleic and not args.refinement_mask:
         logger.warning("--include_nucleic only affects the refinement mask (-r); ignored without -r")
+    if args.piece_rule and not args.refinement_mask:
+        logger.warning("--piece_rule only affects the refinement mask (-r); ignored without -r")
 
     # Validate that gpu_id is provided when refinement_mask is enabled
     if args.refinement_mask and args.gpu_id is None:
@@ -902,6 +1025,7 @@ if __name__ == "__main__":
         )
 
     final_out_mask_path = os.path.join(args.output_folder, "prot_mask_final.mrc")
+    piece_out_mask_path = os.path.join(args.output_folder, PIECE_MASK_FILE)
 
     input_map_path = os.path.abspath(args.input_map_path)
     output_folder = os.path.abspath(args.output_folder)
@@ -998,19 +1122,10 @@ if __name__ == "__main__":
         # voxels at or below the VBGMM conservative contour (revised_contour) to remove
         # those solvent floaters, while keeping all genuine protein density (any number
         # of separate domains/chains — no single-connected-component assumption).
-        seg_path = os.path.join(output_folder, "input_segment.mrc")
-        if os.path.exists(seg_path):
-            with mrcfile.open(seg_path, permissive=True) as seg_mrc:
-                seg_data = seg_mrc.data  # type: ignore[union-attr]
-                if seg_data.shape == mask.shape:
-                    mask = mask & (seg_data > revised_contour)
-                else:
-                    logger.warning(
-                        "input_segment grid %s != mask grid %s; skipping density-contour fix",
-                        seg_data.shape, mask.shape,
-                    )
-        else:
-            logger.warning("input_segment.mrc not found; skipping density-contour fix")
+        # With --piece_rule the piece-rule variant is made from the same uncut mask.
+        mask, piece_mask = density_cut_variants(
+            mask, load_input_segment(output_folder), revised_contour, piece_rule=args.piece_rule
+        )
 
         # save the mask. Use mask_protein.mrc as header source (NOT input.mrc):
         # mask_protein.mrc has the correct crop-offset origin propagated from
@@ -1018,6 +1133,8 @@ if __name__ == "__main__":
         # and would cause Chimera resample to place the sub-box at the wrong
         # global position. See investigation of DEEPMASC alignment bug 2026-05-14.
         save_mrc(os.path.join(output_folder, "mask_protein.mrc"), mask, final_out_mask_path)
+        if piece_mask is not None:
+            save_mrc(os.path.join(output_folder, "mask_protein.mrc"), piece_mask, piece_out_mask_path)
 
     else:
         if args.aggressive:
@@ -1035,50 +1152,23 @@ if __name__ == "__main__":
         final_out_mask_path_resampled = os.path.join(
             output_folder, "prot_mask_final_resampled.mrc"
         )
-        refinement_settings = refinement_settings_for(
-            args.include_nucleic, args.cutoff_prob, args.morph_radius
+        resample_refinement_mask(
+            final_out_mask_path,
+            input_map_path,
+            final_out_mask_path_resampled,
+            refinement_settings_for(args.include_nucleic, args.cutoff_prob, args.morph_radius),
+            REFINEMENT_SETTINGS_FILE,
+            args.resume,
         )
-        if (
-            args.resume
-            and os.path.exists(final_out_mask_path_resampled)
-            and not os.path.islink(final_out_mask_path_resampled)
-            and refinement_settings_match(output_folder, refinement_settings)
-        ):
-            logger.info(
-                f"Resuming: skipping Chimera resampling, using existing {final_out_mask_path_resampled}"
-            )
-        else:
-            resample_script_path = os.path.join(
-                os.path.dirname(os.path.abspath(__file__)), "resample_chimera.py"
-            )
-            cmd = [
-                "chimera",
-                "--nogui",
-                resample_script_path,
-                final_out_mask_path,
+        if args.piece_rule:
+            resample_refinement_mask(
+                piece_out_mask_path,
                 input_map_path,
-                final_out_mask_path_resampled,
-            ]
-            logger.info(f"Running chimera resampling command: {' '.join(cmd)}")
-            try:
-                exit_code = run_subprocess_realtime(
-                    cmd, timeout=1200
-                )  # 20 minutes timeout for Chimera (large maps resample slowly)
-            except subprocess.TimeoutExpired:
-                logger.error("Chimera resampling timed out after 1200 seconds")
-                raise ValueError("# Logical Error: Chimera resampling timed out")
-
-            if exit_code != 0:
-                logger.error(f"Chimera failed with exit code {exit_code}")
-                raise ValueError(
-                    f"# Logical Error: Chimera failed with exit code {exit_code}"
-                )
-            else:
-                logger.info("Resampling completed successfully")
-
-        rebinarize_mask_file(final_out_mask_path_resampled, 0.5)
-        logger.info("Re-binarized resampled mask at threshold 0.5")
-        write_refinement_settings(output_folder, refinement_settings)
+                os.path.join(output_folder, PIECE_MASK_RESAMPLED_FILE),
+                piece_rule_settings_for(args.include_nucleic, args.cutoff_prob, args.morph_radius),
+                PIECE_SETTINGS_FILE,
+                args.resume,
+            )
     else:
         # Create a symlink to indicate no resampling was done
         final_out_mask_path_resampled = os.path.join(
