@@ -339,3 +339,74 @@ def test_remove_piece_outputs_leaves_the_primary_mask(tmp_path):
     assert not any((tmp_path / n).exists() for n in names)
     assert (tmp_path / "prot_mask_final.mrc").exists() and (tmp_path / contour.REFINEMENT_SETTINGS_FILE).exists()
     contour.remove_piece_outputs(str(tmp_path))                             # nothing left: no error
+
+
+# --- nucleic-off variant (--include_nucleic also writes the mask without the nucleic classes) ---
+
+def _nucleic_case(shape=(20, 20, 20)):
+    p = _probs(shape)
+    seg = np.random.default_rng(2).uniform(-0.2, 1, shape).astype(np.float32)
+    return p, {k: p[k] for k in ("sugar", "phosphate", "base")}, seg
+
+
+def test_nucleic_off_mask_is_the_protein_only_mask_under_the_same_cut():
+    p, nuc, seg = _nucleic_case()
+    off, off_piece = contour.nucleic_off_variants(p["protein"], 0.3, 3, seg, 0.4, piece_rule=False)
+    assert off_piece is None
+    assert np.array_equal(off, contour.apply_density_cut(contour.build_refinement_mask(p["protein"], 0.3, 3), seg, 0.4))
+    on, _ = contour.density_cut_variants(contour.build_refinement_mask(p["protein"], 0.3, 3, nuc), seg, 0.4, False)
+    assert not np.array_equal(on, off)                         # the nucleic classes change the mask
+    assert np.array_equal(on & off, off)                       # and only add voxels
+
+
+def test_nucleic_off_piece_rule_variant_is_the_piece_rule_on_the_protein_only_mask():
+    p, _, seg = _nucleic_case()
+    off, off_piece = contour.nucleic_off_variants(p["protein"], 0.3, 3, seg, 0.4, piece_rule=True)
+    pre = contour.build_refinement_mask(p["protein"], 0.3, 3)
+    assert np.array_equal(off, contour.apply_density_cut(pre, seg, 0.4))
+    assert np.array_equal(off_piece, contour.apply_piece_rule(pre, seg, 0.4))
+
+
+def test_nucleic_off_without_a_usable_segment_mirrors_the_primary_fallback():
+    p, _, _ = _nucleic_case()
+    off, off_piece = contour.nucleic_off_variants(p["protein"], 0.3, 3, None, 0.4, piece_rule=True)
+    assert off_piece is None
+    assert np.array_equal(off, contour.build_refinement_mask(p["protein"], 0.3, 3))
+
+
+def test_nucleic_off_records_are_the_protein_only_records_in_their_own_files(tmp_path):
+    assert contour.NONUCLEIC_SETTINGS_FILE not in (
+        contour.REFINEMENT_SETTINGS_FILE, contour.REFINEMENT_PIECE_SETTINGS_FILE)
+    assert contour.NONUCLEIC_PIECE_SETTINGS_FILE not in (
+        contour.REFINEMENT_SETTINGS_FILE, contour.REFINEMENT_PIECE_SETTINGS_FILE, contour.NONUCLEIC_SETTINGS_FILE)
+    assert contour.nucleic_off_settings_for(0.3, 3) == contour.refinement_settings_for(False, 0.3, 3)
+    assert contour.nucleic_off_settings_for(0.3, 3, piece_rule=True) == contour.piece_rule_settings_for(False, 0.3, 3)
+
+
+def test_nucleic_off_resume_reuses_a_matching_record_and_rebuilds_a_changed_one(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(contour, "run_subprocess_realtime", _fake_chimera(calls))
+    src, out = tmp_path / contour.NONUCLEIC_MASK_FILE, tmp_path / contour.NONUCLEIC_MASK_RESAMPLED_FILE
+    _write(src, np.pad(np.ones((2, 2, 2)), 1))
+    for cutoff in (0.3, 0.3, 0.5):
+        contour.resample_refinement_mask(str(src), "map.mrc", str(out), contour.nucleic_off_settings_for(cutoff, 3),
+                                         contour.NONUCLEIC_SETTINGS_FILE, resume=True)
+    assert len(calls) == 2                                      # second call reused, third saw a new cutoff
+    assert not (tmp_path / contour.REFINEMENT_SETTINGS_FILE).exists()
+
+
+def test_remove_nucleic_off_outputs_leaves_the_nucleic_on_masks(tmp_path):
+    off = [contour.NONUCLEIC_MASK_FILE, contour.NONUCLEIC_MASK_RESAMPLED_FILE, contour.NONUCLEIC_SETTINGS_FILE,
+           contour.NONUCLEIC_PIECE_MASK_FILE, contour.NONUCLEIC_PIECE_MASK_RESAMPLED_FILE,
+           contour.NONUCLEIC_PIECE_SETTINGS_FILE]
+    on = ["prot_mask_final.mrc", "prot_mask_final_resampled.mrc", contour.REFINEMENT_SETTINGS_FILE,
+          contour.PIECE_MASK_FILE, contour.PIECE_MASK_RESAMPLED_FILE, contour.REFINEMENT_PIECE_SETTINGS_FILE]
+    for n in off + on:
+        (tmp_path / n).write_text("x")
+    contour.remove_nucleic_off_outputs(str(tmp_path), piece_only=True)
+    assert all((tmp_path / n).exists() for n in off[:3] + on)
+    assert not any((tmp_path / n).exists() for n in off[3:])
+    contour.remove_nucleic_off_outputs(str(tmp_path))
+    assert not any((tmp_path / n).exists() for n in off)
+    assert all((tmp_path / n).exists() for n in on)
+    contour.remove_nucleic_off_outputs(str(tmp_path))          # nothing left: no error

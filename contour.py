@@ -120,6 +120,13 @@ PIECE_RULE_STRUCTURE = np.ones((3, 3, 3), bool)
 PIECE_MASK_FILE = "prot_mask_piece.mrc"
 PIECE_MASK_RESAMPLED_FILE = "prot_mask_piece_resampled.mrc"
 
+# Outputs of the nucleic-off variants: with --include_nucleic, the refinement mask the same run
+# gives without the nucleic classes (cut at c, and the piece-rule variant with --piece_rule).
+NONUCLEIC_MASK_FILE = "prot_mask_nonucleic.mrc"
+NONUCLEIC_MASK_RESAMPLED_FILE = "prot_mask_nonucleic_resampled.mrc"
+NONUCLEIC_PIECE_MASK_FILE = "prot_mask_piece_nonucleic.mrc"
+NONUCLEIC_PIECE_MASK_RESAMPLED_FILE = "prot_mask_piece_nonucleic_resampled.mrc"
+
 
 def _check_segment_grid(mask, segment):
     if segment.shape != mask.shape:
@@ -169,6 +176,13 @@ def density_cut_variants(mask, segment, contour, piece_rule):
     if piece_rule:
         logger.warning("piece-rule variant not written: no usable input_segment.mrc")
     return mask, None
+
+
+def nucleic_off_variants(protein_prob, cutoff, morph_radius, segment, contour, piece_rule):
+    """(cut mask, piece-rule mask or None) of the refinement mask without the nucleic classes:
+    the protein-only mask put through the same density rules as the nucleic-on mask."""
+    mask = build_refinement_mask(protein_prob, cutoff, morph_radius)
+    return density_cut_variants(mask, segment, contour, piece_rule)
 
 
 def rebinarize_mask_file(path, threshold=0.5):
@@ -252,6 +266,19 @@ def piece_rule_settings_for(include_nucleic, cutoff_prob, morph_radius):
     return {**refinement_settings_for(include_nucleic, cutoff_prob, morph_radius), "density_rule": "piece_26"}
 
 
+# Records for the nucleic-off variants (--include_nucleic), apart from the nucleic-on records.
+NONUCLEIC_SETTINGS_FILE = "refinement_mask_nonucleic_settings.json"
+NONUCLEIC_PIECE_SETTINGS_FILE = "refinement_mask_nonucleic_piece_settings.json"
+
+
+def nucleic_off_settings_for(cutoff_prob, morph_radius, piece_rule=False):
+    """Settings recorded next to a resampled nucleic-off mask: those of the same mask made by a
+    run without --include_nucleic."""
+    if piece_rule:
+        return piece_rule_settings_for(False, cutoff_prob, morph_radius)
+    return refinement_settings_for(False, cutoff_prob, morph_radius)
+
+
 def refinement_settings_match(output_folder, settings, settings_file=REFINEMENT_SETTINGS_FILE):
     import json
 
@@ -270,6 +297,19 @@ def remove_piece_outputs(output_folder):
         if os.path.lexists(path):
             os.remove(path)
             logger.info(f"Removed piece-rule output from an earlier run: {path}")
+
+
+def remove_nucleic_off_outputs(output_folder, piece_only=False):
+    """Delete the nucleic-off outputs and their records (only the piece-rule ones with
+    piece_only), so a run that makes no such mask does not leave one from an earlier run."""
+    names = [NONUCLEIC_PIECE_MASK_FILE, NONUCLEIC_PIECE_MASK_RESAMPLED_FILE, NONUCLEIC_PIECE_SETTINGS_FILE]
+    if not piece_only:
+        names += [NONUCLEIC_MASK_FILE, NONUCLEIC_MASK_RESAMPLED_FILE, NONUCLEIC_SETTINGS_FILE]
+    for name in names:
+        path = os.path.join(output_folder, name)
+        if os.path.lexists(path):
+            os.remove(path)
+            logger.info(f"Removed nucleic-off output from an earlier run: {path}")
 
 
 def resample_refinement_mask(mask_path, input_map_path, resampled_path, settings, settings_file, resume):
@@ -1001,7 +1041,9 @@ def build_parser():
         action="store_true",
         help="Refinement mask (-r): also keep voxels whose CryoREAD sugar, phosphate or base "
         "probability exceeds --cutoff_prob, so nucleic-acid density is masked with the protein. "
-        "Default off (protein only).",
+        "Default off (protein only). The same run also writes the refinement mask without the "
+        "nucleic classes (prot_mask_nonucleic.mrc and prot_mask_nonucleic_resampled.mrc, and "
+        "prot_mask_piece_nonucleic*.mrc with --piece_rule).",
     )
     parser.add_argument(
         "--piece_rule",
@@ -1041,7 +1083,11 @@ if __name__ == "__main__":
 
     final_out_mask_path = os.path.join(args.output_folder, "prot_mask_final.mrc")
     piece_out_mask_path = os.path.join(args.output_folder, PIECE_MASK_FILE)
+    nonucleic_out_mask_path = os.path.join(args.output_folder, NONUCLEIC_MASK_FILE)
+    nonucleic_piece_out_mask_path = os.path.join(args.output_folder, NONUCLEIC_PIECE_MASK_FILE)
     piece_mask = None
+    nonucleic_mask = None
+    nonucleic_piece_mask = None
     cryoread_ran = False
 
     input_map_path = os.path.abspath(args.input_map_path)
@@ -1146,6 +1192,16 @@ if __name__ == "__main__":
         )
         if piece_mask is None:
             remove_piece_outputs(output_folder)
+        # With --include_nucleic the same run also makes the masks without the nucleic classes
+        if args.include_nucleic:
+            nonucleic_mask, nonucleic_piece_mask = nucleic_off_variants(
+                protein_prob, args.cutoff_prob, args.morph_radius,
+                load_input_segment(output_folder), revised_contour, piece_rule=args.piece_rule
+            )
+        if nonucleic_mask is None:
+            remove_nucleic_off_outputs(output_folder)
+        elif nonucleic_piece_mask is None:
+            remove_nucleic_off_outputs(output_folder, piece_only=True)
 
         # save the mask. Use mask_protein.mrc as header source (NOT input.mrc):
         # mask_protein.mrc has the correct crop-offset origin propagated from
@@ -1155,6 +1211,12 @@ if __name__ == "__main__":
         save_mrc(os.path.join(output_folder, "mask_protein.mrc"), mask, final_out_mask_path)
         if piece_mask is not None:
             save_mrc(os.path.join(output_folder, "mask_protein.mrc"), piece_mask, piece_out_mask_path)
+        if nonucleic_mask is not None:
+            save_mrc(os.path.join(output_folder, "mask_protein.mrc"), nonucleic_mask, nonucleic_out_mask_path)
+        if nonucleic_piece_mask is not None:
+            save_mrc(
+                os.path.join(output_folder, "mask_protein.mrc"), nonucleic_piece_mask, nonucleic_piece_out_mask_path
+            )
 
     else:
         if args.aggressive:
@@ -1189,6 +1251,24 @@ if __name__ == "__main__":
                 os.path.join(output_folder, PIECE_MASK_RESAMPLED_FILE),
                 piece_rule_settings_for(args.include_nucleic, args.cutoff_prob, args.morph_radius),
                 REFINEMENT_PIECE_SETTINGS_FILE,
+                reuse_resampled,
+            )
+        if nonucleic_mask is not None:
+            resample_refinement_mask(
+                nonucleic_out_mask_path,
+                input_map_path,
+                os.path.join(output_folder, NONUCLEIC_MASK_RESAMPLED_FILE),
+                nucleic_off_settings_for(args.cutoff_prob, args.morph_radius),
+                NONUCLEIC_SETTINGS_FILE,
+                reuse_resampled,
+            )
+        if nonucleic_piece_mask is not None:
+            resample_refinement_mask(
+                nonucleic_piece_out_mask_path,
+                input_map_path,
+                os.path.join(output_folder, NONUCLEIC_PIECE_MASK_RESAMPLED_FILE),
+                nucleic_off_settings_for(args.cutoff_prob, args.morph_radius, piece_rule=True),
+                NONUCLEIC_PIECE_SETTINGS_FILE,
                 reuse_resampled,
             )
     else:
