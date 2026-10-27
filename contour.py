@@ -506,6 +506,20 @@ def gen_features(map_array):
     return features
 
 
+def noise_component(means, use_grad):
+    """Index of the VBGMM noise component from the fitted means (columns: density, then gradient).
+
+    With the gradient feature the noise component is the one with the lowest mean gradient: the spike of voxels at
+    gradient 0, below the 8-bit midrange. Without it, the one with the lowest mean density. The lowest-density rule
+    (used for both until 2026-10-27, ticket 55) put the map maximum in the noise component of three high-res maps,
+    so the conservative contour equalled the map maximum and the refinement masks came out empty; on every other
+    map checked the two rules pick the same component."""
+    means = np.asarray(means)
+    if use_grad and means.shape[1] > 1:
+        return int(np.argmin(means[:, 1]))
+    return int(np.argmin(np.abs(means[:, 0])))
+
+
 def gmm_mask(
     input_map_path,
     output_folder,
@@ -675,7 +689,7 @@ def gmm_mask(
         # Predict on full-res data (may differ from fit data when map was resized)
         logger.info(f"Predicting, feature shape: {data_to_predict.shape}")
         preds = g.predict(data_to_predict)
-        ind_noise = np.argmin(np.abs(g.means_[:, 0].flatten()))
+        ind_noise = noise_component(g.means_, use_grad)
         noise_comp = map_data[np.nonzero(map_data)][preds == ind_noise]
 
         # Empty noise component can occur when full-res prediction differs from fit data
@@ -748,8 +762,8 @@ def gmm_mask(
             )
         )  # type: ignore[attr-defined]
 
-    # choose ind that is closest to 0, and ind that has the highest mean
-    ind_noise = np.argmin(np.abs(g.means_[:, 0].flatten()))  # type: ignore[possibly-undefined]
+    # the noise component: lowest mean gradient (lowest mean density without the gradient feature)
+    ind_noise = noise_component(g.means_, use_grad)  # type: ignore[possibly-undefined, union-attr]
 
     if use_grad and g.means_.shape[1] > 1:  # type: ignore[possibly-undefined, union-attr]
         logger.debug(
