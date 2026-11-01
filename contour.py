@@ -5,6 +5,7 @@ import numpy as np
 from sklearn import mixture  # type: ignore[import-not-found]
 import os
 import subprocess
+import time
 
 from skimage.morphology import ball, opening, closing  # type: ignore[import-not-found]
 from skimage.filters import rank  # type: ignore[import-not-found]
@@ -135,7 +136,7 @@ def _check_segment_grid(mask, segment):
 
 def apply_density_cut(mask, segment, contour):
     """The shipped density-contour cut: keep the mask voxels whose input_segment value exceeds
-    `contour` (the VBGMM contour CryoREAD ran with)."""
+    `contour` (the conservative GMM contour CryoREAD ran with)."""
     _check_segment_grid(mask, segment)
     return np.asarray(mask, bool) & (segment > contour)
 
@@ -507,7 +508,7 @@ def gen_features(map_array):
 
 
 def noise_component(means, use_grad):
-    """Index of the VBGMM noise component from the fitted means (columns: density, then gradient).
+    """Index of the GMM noise component from the fitted means (columns: density, then gradient).
 
     With the gradient feature the noise component is the one with the lowest mean gradient: the spike of voxels at
     gradient 0, below the 8-bit midrange. Without it, the one with the lowest mean density. The lowest-density rule
@@ -518,6 +519,23 @@ def noise_component(means, use_grad):
     if use_grad and means.shape[1] > 1:
         return int(np.argmin(means[:, 1]))
     return int(np.argmin(np.abs(means[:, 0])))
+
+
+def fit_mixture(data, n_components, n_init):
+    """Fit the Gaussian mixture of one contour stage by maximum likelihood (EM run to convergence) and log its
+    iterations, convergence and fit time. Full covariance, k-means init, seed 0, at most 500 iterations, best of
+    n_init starts; tol is 1e-2 / n_samples because GaussianMixture stops on the per-sample log-likelihood gain."""
+    t0 = time.perf_counter()
+    g = mixture.GaussianMixture(
+        n_components=n_components, covariance_type="full", max_iter=500, n_init=n_init,
+        tol=1e-2 / len(data), random_state=0,
+    )
+    g.fit(data)
+    logger.info(
+        f"FITSTAT n_components={n_components} n_samples={len(data)} n_iter={g.n_iter_} "
+        f"converged={g.converged_} fit_seconds={time.perf_counter() - t0:.3f}"
+    )
+    return g
 
 
 def gmm_mask(
@@ -584,7 +602,7 @@ def gmm_mask(
                 create_spherical_mask(map_data_zoomed.shape, radius=mask_diameter), map_data_zoomed, 0
             ).astype(map_data_zoomed.dtype, copy=False)
         # Scale the fit array with the full-resolution array's constants, so one density value
-        # has one feature value in the array the VBGMM is fitted on and the one it predicts on.
+        # has one feature value in the array the GMM is fitted on and the one it predicts on.
         # (cubic over- and undershoot leaves the full-resolution range; img_as_ubyte refuses values
         # past +-1, so the image the gradient is taken on is clipped to that range)
         data_normalized_zoomed = np.clip((map_data_zoomed - map_data.min()) * 2 / (
@@ -635,8 +653,7 @@ def gmm_mask(
     logger.info("Fitting GMM")
 
     # fit the GMM
-    # Use BayesianGaussianMixture for better regularization and uncertainty handling
-    # Note: BayesianGaussianMixture can collapse components via its Dirichlet prior,
+    # A fitted component can be left with no voxel assigned to it (a collapse),
     # so we need to handle cases where fewer components than requested are returned
     # If components collapse, automatically retry with one extra component
 
@@ -662,17 +679,13 @@ def gmm_mask(
         logger.info(
             f"Fitting feature shape: {data_to_fit.shape} with {effective_num_components} components"  # type: ignore[union-attr]
         )
-        g = mixture.BayesianGaussianMixture(
-            n_components=effective_num_components, max_iter=500, n_init=n_init, tol=1e-2,
-            random_state=0,
-        )
-        g.fit(data_to_fit)
+        g = fit_mixture(data_to_fit, effective_num_components, n_init)
 
-        # Check if Bayesian GMM collapsed any components
+        # Check if the GMM collapsed any components
         n_components_found = len(np.unique(g.predict(data_to_fit)))
         if n_components_found < effective_num_components:
             logger.warning(
-                f"Bayesian GMM collapsed components: requested {effective_num_components}, found {n_components_found}"
+                f"GMM collapsed components: requested {effective_num_components}, found {n_components_found}"
             )
             if retry_count < max_retries:
                 effective_num_components += 1
@@ -696,7 +709,7 @@ def gmm_mask(
         if noise_comp.size == 0:
             if retry_count < max_retries:
                 logger.warning(
-                    "Bayesian GMM noise component is empty on full-res prediction; retrying with extra component"
+                    "GMM noise component is empty on full-res prediction; retrying with extra component"
                 )
                 effective_num_components += 1
                 retry_count += 1
@@ -704,7 +717,7 @@ def gmm_mask(
                 continue
             else:
                 logger.warning(
-                    "Bayesian GMM noise component is empty; using minimum non-zero density as revised contour"
+                    "GMM noise component is empty; using minimum non-zero density as revised contour"
                 )
                 revised_contour = np.min(map_data[np.nonzero(map_data)])
                 break
@@ -779,7 +792,7 @@ def gmm_mask(
     noise_comp = map_data[np.nonzero(map_data)][preds == ind_noise]  # type: ignore[union-attr]
     if noise_comp.size == 0:
         logger.warning(
-            "Bayesian GMM noise component is empty; using minimum non-zero density as revised contour"
+            "GMM noise component is empty; using minimum non-zero density as revised contour"
         )
         revised_contour = np.min(map_data[np.nonzero(map_data)])
     else:
@@ -808,20 +821,13 @@ def gmm_mask(
 
     while retry_count_2 <= max_retries_2:
         logger.info(f"Fitting second GMM with {effective_num_components_2} components")
-        g2 = mixture.BayesianGaussianMixture(
-            n_components=effective_num_components_2,
-            max_iter=500,
-            n_init=n_init,
-            tol=1e-2,
-            random_state=0,
-        )
-        g2.fit(new_fit_data)
+        g2 = fit_mixture(new_fit_data, effective_num_components_2, n_init)
 
         # Check if components collapsed
         n_components_found_2 = len(np.unique(g2.predict(new_fit_data)))
         if n_components_found_2 < effective_num_components_2:
             logger.warning(
-                f"Second Bayesian GMM collapsed components: requested {effective_num_components_2}, found {n_components_found_2}"
+                f"Second GMM collapsed components: requested {effective_num_components_2}, found {n_components_found_2}"
             )
             if retry_count_2 < max_retries_2:
                 effective_num_components_2 += 1
@@ -856,7 +862,7 @@ def gmm_mask(
     ]
     if noise_comp_2.size == 0:
         logger.warning(
-            "Second Bayesian GMM noise component is empty; using revised_contour from first GMM"
+            "Second GMM noise component is empty; using revised_contour from first GMM"
         )
         revised_contour_agg = revised_contour
     else:
@@ -1074,8 +1080,8 @@ def build_parser():
         "--piece_rule",
         action="store_true",
         help="Refinement mask (-r): also write the piece-rule variant (prot_mask_piece.mrc and "
-        "prot_mask_piece_resampled.mrc). Instead of dropping the voxels at or below the VBGMM "
-        "contour, it keeps, whole, every 26-connected piece of the uncut mask that holds a voxel "
+        "prot_mask_piece_resampled.mrc). Instead of dropping the voxels at or below the conservative "
+        "GMM contour, it keeps, whole, every 26-connected piece of the uncut mask that holds a voxel "
         "above it. The primary mask (prot_mask_final*.mrc) is unchanged. Default off.",
     )
     return parser
@@ -1208,7 +1214,7 @@ if __name__ == "__main__":
         # Density-contour fix: CryoREAD predicts protein-probability over the whole
         # density>0 region (segment_map runs with contour=0), not the input contour,
         # so it can place spurious "floating blobs" in low-density solvent. Drop mask
-        # voxels at or below the VBGMM conservative contour (revised_contour) to remove
+        # voxels at or below the GMM conservative contour (revised_contour) to remove
         # those solvent floaters, while keeping all genuine protein density (any number
         # of separate domains/chains — no single-connected-component assumption).
         # With --piece_rule the piece-rule variant is made from the same uncut mask.

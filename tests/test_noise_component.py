@@ -1,4 +1,4 @@
-"""The VBGMM noise component is the one with the lowest mean gradient (ticket 55, 2026-10-27).
+"""The GMM noise component is the one with the lowest mean gradient (ticket 55, 2026-10-27).
 
 The shipped rule took the lowest mean density. In three high-res maps (EMD-16281, 46631, 62275) that component held the
 map maximum, so the conservative contour equalled the map maximum and every refinement mask came out empty. The
