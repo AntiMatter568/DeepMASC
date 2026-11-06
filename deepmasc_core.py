@@ -13,6 +13,12 @@ from pathlib import Path
 from loguru import logger
 from map_utils import calc_map_ccc, calculate_fsc, is_map_empty
 
+# CryoREAD --resolution for each -r/--reso choice. CryoREAD keeps the model given by -M (here its general best_model)
+# for 3-5 A and switches to best_model_0_3A below 3 A and to best_model_5_10A above 5 A. General is the default for
+# class selection: on the 25 expert-labelled selection tasks it chose the expert's map in 12/12 development and 13/13
+# held-out tasks, against 11/12 and 12/13 for best_model_5_10A (DeepMASC_dataset claude_work/selrerun, 2026-11-05).
+RESO_CHOICES = {"General": 4.0, "Low": 8.0, "High": 2.0}
+
 
 def process_map_files(
     mrc_files,
@@ -31,7 +37,7 @@ def process_map_files(
         output_path: Output directory path
         gpu_ids: GPU IDs to use for CryoREAD prediction
         batch_size: Batch size for CryoREAD prediction
-        reso_input: Resolution parameter for CryoREAD (8.0 for Low, 2.0 for High)
+        reso_input: Resolution parameter for CryoREAD (RESO_CHOICES: 4.0 General, 8.0 Low, 2.0 High)
         debug_mode: If True, copy all intermediate files to output
         class_ids: Optional list of class IDs corresponding to mrc_files.
                    If None, uses indices (0, 1, 2, ...)
@@ -49,6 +55,7 @@ def process_map_files(
     # Get script path and CryoREAD path
     CURR_SCRIPT_PATH = Path(__file__).absolute().parent
     CRYOREAD_PATH = CURR_SCRIPT_PATH / "CryoREAD" / "main.py"
+    CRYOREAD_MODEL = CURR_SCRIPT_PATH / "CryoREAD" / "best_model"  # -M is resolved against the cwd otherwise
 
     result_list = []
 
@@ -80,6 +87,7 @@ def process_map_files(
                     str(CRYOREAD_PATH),
                     "--mode=0",
                     f"-F={mrc_file}",
+                    f"-M={CRYOREAD_MODEL}",
                     "--contour=0",
                     f"--gpu={gpu_ids}",
                     f"--batch_size={batch_size}",

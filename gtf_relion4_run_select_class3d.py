@@ -71,7 +71,7 @@ from pathlib import Path
 from utils import run_subprocess
 import asyncio
 from config import CONDA_PYTHON_PATH
-from deepmasc_core import process_map_files
+from deepmasc_core import RESO_CHOICES, process_map_files
 
 """<<< Import"""
 
@@ -89,7 +89,7 @@ parser.add_argument("-i", "--input", "--in_parts", type=str, help="RELION requir
 parser.add_argument("-o", "--output", type=str, help="RELION requirement! Output job directory path (relative)")
 parser.add_argument("-g", "--gpus", type=str, help="GPU ID to use for CryoREAD prediction")
 parser.add_argument("--debug", type=bool, help="Enable debug mode to generate full output", default=False)
-parser.add_argument("-r", "--reso", choices=["Low", "High"], type=str, help="Resolution to choose the deep learning model, can be Low(>5Å) or High(<5Å)", default="Low")
+parser.add_argument("-r", "--reso", choices=list(RESO_CHOICES), type=str, help="CryoREAD model: General (default), Low (5-10 Å model) or High (0-3 Å model)", default="General")
 parser.add_argument("-b", "--batch", type=int, help="Batch size to use for CryoREAD prediction", default=4)
 parser.add_argument("--resolution_threshold", type=float, help="Resolution threshold in Angstroms for filtering maps (maps with resolution > threshold will be excluded)", default=30.0)
 
@@ -101,7 +101,7 @@ inargs_parts = args.input
 outargs_rpath = args.output
 gpu_ids = args.gpus
 # Determine resolution of model to use
-reso_input = 8.0 if args.reso == "Low" else 2.0
+reso_input = RESO_CHOICES[args.reso]
 # batch size to use for CryoREAD prediction
 batch_size = args.batch
 # resolution threshold for filtering maps
