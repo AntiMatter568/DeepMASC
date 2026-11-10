@@ -132,7 +132,7 @@ if __name__ == "__main__":
         mask_map_path = os.path.join(save_path, "mask_protein.mrc")
         from data_processing.Gen_MaskDRNA_map import Gen_MaskProtein_map
 
-        Gen_MaskProtein_map(chain_prob, cur_map_path, mask_map_path, params["contour"], threshold=0.2)
+        Gen_MaskProtein_map(chain_prob, cur_map_path, mask_map_path, params["contour"], threshold=0.3)
 
         from map_utils import calc_map_ccc, calculate_fsc
 
