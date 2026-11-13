@@ -96,19 +96,22 @@ def run_cryoREAD(
 NUCLEIC_CLASSES = ("sugar", "phosphate", "base")
 
 
-def build_refinement_mask(protein_prob, cutoff, morph_radius, nucleic_probs=None):
+def build_refinement_mask(protein_prob, cutoff, morph_radius, nucleic_probs=None, closing_radius=None):
     """Refinement mask before the density-contour cut.
 
-    Voxels whose protein probability exceeds `cutoff`, cleaned by an opening then a closing
-    with ball(morph_radius) (the shipped behaviour). With `nucleic_probs` ({class: array}),
+    Voxels whose protein probability exceeds `cutoff`, cleaned by an opening with
+    ball(morph_radius) then a closing with ball(closing_radius) (default: morph_radius, the
+    shipped behaviour). With `nucleic_probs` ({class: array}),
     voxels where any nucleic class exceeds `cutoff` are added after the morphology: an opening
     removes anything narrower than the ball, which includes the sugar-phosphate backbone, so the
     nucleic classes are not passed through it."""
     for name, prob in (nucleic_probs or {}).items():
         if prob.shape != protein_prob.shape:
             raise ValueError(f"{name} probability grid {prob.shape} != protein grid {protein_prob.shape}")
+    if closing_radius is None:
+        closing_radius = morph_radius
     mask = opening((protein_prob > cutoff).astype(bool), ball(morph_radius))
-    mask = closing(mask.astype(bool), ball(morph_radius))
+    mask = closing(mask.astype(bool), ball(closing_radius))
     for prob in (nucleic_probs or {}).values():
         mask = mask | (prob > cutoff)
     return mask
@@ -152,6 +155,75 @@ def apply_piece_rule(mask, segment, contour):
     return np.isin(labels, keep[keep > 0])
 
 
+# The cut of the refinement mask (--refine_cut): "conservative" keeps the voxels of the uncut
+# mask, resampled to the input map grid, that lie inside the conservative mask prot_mask.mrc;
+# "density" keeps the voxels whose input_segment value exceeds the contour, on the CryoREAD grid
+# (the shipped cut); "none" keeps the uncut mask.
+REFINE_CUTS = ("conservative", "density", "none")
+CONSERVATIVE_MASK_FILE = "prot_mask.mrc"
+
+
+def cut_closing(uncut, cut, radius):
+    """The cut closed with ball(radius), kept inside the uncut mask: closing(cut) & uncut."""
+    return closing(np.asarray(cut, bool), ball(radius)) & np.asarray(uncut, bool)
+
+
+def conservative_cut(uncut, conservative):
+    """The uncut refinement mask AND the conservative mask (both on the input map grid, > 0.5)."""
+    uncut, conservative = np.asarray(uncut), np.asarray(conservative)
+    if uncut.shape != conservative.shape:
+        raise ValueError(f"conservative mask grid {conservative.shape} != refinement mask grid {uncut.shape}")
+    return (uncut > 0.5) & (conservative > 0.5)
+
+
+def load_conservative_mask(output_folder):
+    with mrcfile.open(os.path.join(output_folder, CONSERVATIVE_MASK_FILE), permissive=True) as mrc:
+        return mrc.data.copy()  # type: ignore[union-attr]
+
+
+def closing_radius_voxels(radius_vox, radius_a, voxel_size):
+    """The closing radius in voxels: `radius_a` (A) divided by the mean voxel size of the grid
+    the closing runs on and rounded, when given; else `radius_vox`."""
+    if radius_a is None:
+        return int(radius_vox)
+    vox = float(np.mean([voxel_size.x, voxel_size.y, voxel_size.z]))
+    return int(round(radius_a / vox))
+
+
+def map_grid_cut_step(output_folder, cut, closing_radius):
+    """The steps of the refinement-mask construction that run on the input map grid, as a
+    function of the resampled uncut mask (binary), or None when there are none: the
+    conservative cut, then the closing (closing_radius in input-map voxels, or None for none)."""
+    if cut != "conservative":
+        return None
+
+    def step(uncut):
+        mask = conservative_cut(uncut, load_conservative_mask(output_folder))
+        if closing_radius is not None:
+            mask = cut_closing(uncut > 0.5, mask, closing_radius)
+        return mask
+
+    return step
+
+
+def refinement_cut_variants(mask, segment, contour, piece_rule, cut="density", cut_closing_radius=None):
+    """(mask on the CryoREAD grid, piece-rule mask or None), both from the same uncut mask.
+
+    With the density cut: the cut at `contour` (density_cut_variants), then, with
+    `cut_closing_radius` (CryoREAD-grid voxels), cut_closing. With the conservative cut and with
+    none: the uncut mask (the conservative cut and its closing follow on the input map grid,
+    map_grid_cut_step). The piece-rule mask is made from the uncut mask whatever the cut."""
+    mask = np.asarray(mask, bool)
+    if cut != "density" and not piece_rule:
+        return mask, None
+    cut_mask, piece = density_cut_variants(mask, segment, contour, piece_rule)
+    if cut != "density":
+        return mask, piece
+    if cut_closing_radius is not None:
+        cut_mask = cut_closing(mask, cut_mask, cut_closing_radius)
+    return cut_mask, piece
+
+
 def load_input_segment(output_folder):
     """CryoREAD's input_segment.mrc (the map it segmented), or None if absent."""
     path = os.path.join(output_folder, "input_segment.mrc")
@@ -179,11 +251,13 @@ def density_cut_variants(mask, segment, contour, piece_rule):
     return mask, None
 
 
-def nucleic_off_variants(protein_prob, cutoff, morph_radius, segment, contour, piece_rule):
+def nucleic_off_variants(protein_prob, cutoff, morph_radius, segment, contour, piece_rule,
+                         closing_radius=None, cut="density", cut_closing_radius=None):
     """(cut mask, piece-rule mask or None) of the refinement mask without the nucleic classes:
-    the protein-only mask put through the same density rules as the nucleic-on mask."""
-    mask = build_refinement_mask(protein_prob, cutoff, morph_radius)
-    return density_cut_variants(mask, segment, contour, piece_rule)
+    the protein-only mask put through the same rules as the nucleic-on mask
+    (refinement_cut_variants; the map-grid steps of the conservative cut follow after the resample)."""
+    mask = build_refinement_mask(protein_prob, cutoff, morph_radius, closing_radius=closing_radius)
+    return refinement_cut_variants(mask, segment, contour, piece_rule, cut, cut_closing_radius)
 
 
 def rebinarize_mask_file(path, threshold=0.5):
@@ -243,17 +317,27 @@ def write_refinement_settings(output_folder, settings, settings_file=REFINEMENT_
         json.dump(settings, fh, sort_keys=True)
 
 
-def refinement_settings_for(include_nucleic, cutoff_prob, morph_radius):
+def refinement_settings_for(include_nucleic, cutoff_prob, morph_radius, closing_radius=None,
+                            cut="density", cut_closing_radius=None):
     """Settings recorded next to a resampled refinement mask, so --resume reuses it only when
     they match. With nucleic classes the rule is recorded too: masks made by the first version
-    of the option (nucleic classes passed through the morphology) must not be reused."""
+    of the option (nucleic classes passed through the morphology) must not be reused.
+    `morph_radius` and `closing_radius` are the opening and closing radii of the probability
+    mask, `cut` and `cut_closing_radius` the cut (REFINE_CUTS) and the closing after it (None:
+    none). The density cut without a closing and with equal radii gives the shipped record."""
     settings = {
         "include_nucleic": bool(include_nucleic),
         "cutoff_prob": float(cutoff_prob),
         "morph_radius": int(morph_radius),
     }
+    if closing_radius is not None and int(closing_radius) != int(morph_radius):
+        settings["closing_radius"] = int(closing_radius)
     if include_nucleic:
         settings["nucleic_rule"] = "added_after_morphology"
+    if cut != "density":
+        settings["cut"] = cut
+    if cut_closing_radius is not None:
+        settings["cut_closing_radius"] = int(cut_closing_radius)
     return settings
 
 
@@ -262,9 +346,11 @@ def refinement_settings_for(include_nucleic, cutoff_prob, morph_radius):
 REFINEMENT_PIECE_SETTINGS_FILE = "refinement_mask_piece_settings.json"
 
 
-def piece_rule_settings_for(include_nucleic, cutoff_prob, morph_radius):
-    """Settings recorded next to the resampled piece-rule mask: the primary record plus the rule."""
-    return {**refinement_settings_for(include_nucleic, cutoff_prob, morph_radius), "density_rule": "piece_26"}
+def piece_rule_settings_for(include_nucleic, cutoff_prob, morph_radius, closing_radius=None):
+    """Settings recorded next to the resampled piece-rule mask: the record of the uncut mask
+    (density cut, no closing after it) plus the rule."""
+    return {**refinement_settings_for(include_nucleic, cutoff_prob, morph_radius, closing_radius),
+            "density_rule": "piece_26"}
 
 
 # Records for the nucleic-off variants (--include_nucleic), apart from the nucleic-on records.
@@ -272,12 +358,13 @@ NONUCLEIC_SETTINGS_FILE = "refinement_mask_nonucleic_settings.json"
 NONUCLEIC_PIECE_SETTINGS_FILE = "refinement_mask_nonucleic_piece_settings.json"
 
 
-def nucleic_off_settings_for(cutoff_prob, morph_radius, piece_rule=False):
+def nucleic_off_settings_for(cutoff_prob, morph_radius, piece_rule=False, closing_radius=None,
+                             cut="density", cut_closing_radius=None):
     """Settings recorded next to a resampled nucleic-off mask: those of the same mask made by a
     run without --include_nucleic."""
     if piece_rule:
-        return piece_rule_settings_for(False, cutoff_prob, morph_radius)
-    return refinement_settings_for(False, cutoff_prob, morph_radius)
+        return piece_rule_settings_for(False, cutoff_prob, morph_radius, closing_radius)
+    return refinement_settings_for(False, cutoff_prob, morph_radius, closing_radius, cut, cut_closing_radius)
 
 
 def refinement_settings_match(output_folder, settings, settings_file=REFINEMENT_SETTINGS_FILE):
@@ -313,9 +400,11 @@ def remove_nucleic_off_outputs(output_folder, piece_only=False):
             logger.info(f"Removed nucleic-off output from an earlier run: {path}")
 
 
-def resample_refinement_mask(mask_path, input_map_path, resampled_path, settings, settings_file, resume):
-    """Resample a refinement mask onto the input map's grid with Chimera, re-binarise it at 0.5
-    and record the settings it was made with in `settings_file` (next to `resampled_path`).
+def resample_refinement_mask(mask_path, input_map_path, resampled_path, settings, settings_file, resume,
+                             map_grid_step=None):
+    """Resample a refinement mask onto the input map's grid with Chimera, re-binarise it at 0.5,
+    apply `map_grid_step` (a function of the binary resampled mask, e.g. the conservative cut)
+    if given, and record the settings it was made with in `settings_file` (next to `resampled_path`).
     With `resume`, an existing resampled file (not a symlink) whose record matches `settings`
     is reused instead of resampled again."""
     output_folder = os.path.dirname(os.path.abspath(resampled_path))
@@ -326,7 +415,9 @@ def resample_refinement_mask(mask_path, input_map_path, resampled_path, settings
         and refinement_settings_match(output_folder, settings, settings_file)
     ):
         logger.info(f"Resuming: skipping Chimera resampling, using existing {resampled_path}")
+        reused = True
     else:
+        reused = False
         resample_script_path = os.path.join(
             os.path.dirname(os.path.abspath(__file__)), "resample_chimera.py"
         )
@@ -357,6 +448,12 @@ def resample_refinement_mask(mask_path, input_map_path, resampled_path, settings
 
     rebinarize_mask_file(resampled_path, 0.5)
     logger.info("Re-binarized resampled mask at threshold 0.5")
+    if map_grid_step is not None and not reused:
+        with mrcfile.open(resampled_path, mode="r+") as mrc:
+            voxel = mrc.voxel_size.copy()
+            mrc.set_data(np.asarray(map_grid_step(mrc.data > 0.5)).astype(np.float32))  # type: ignore[union-attr]
+            mrc.voxel_size = voxel
+        logger.info("Applied the input-map-grid steps of the refinement-mask construction")
     write_refinement_settings(output_folder, settings, settings_file)
 
 
@@ -1077,6 +1174,50 @@ def build_parser():
         "prot_mask_piece_nonucleic*.mrc with --piece_rule).",
     )
     parser.add_argument(
+        "--refine_cut",
+        choices=REFINE_CUTS,
+        default="conservative",
+        help="Refinement mask (-r): how the uncut CryoREAD mask is cut. conservative (default): keep its "
+        "voxels, resampled to the input map grid, that lie inside the conservative mask prot_mask.mrc; "
+        "density: keep its voxels whose density exceeds the conservative contour, on the CryoREAD grid "
+        "(the cut of earlier versions); none: no cut. prot_mask_final.mrc is on the CryoREAD grid and "
+        "holds the uncut mask for conservative and none; prot_mask_final_resampled.mrc holds the cut mask.",
+    )
+    parser.add_argument(
+        "--refine_cut_closing",
+        action="store_true",
+        help="Refinement mask (-r): close the cut mask with a ball of --refine_cut_closing_radius and keep "
+        "the result inside the uncut mask. The closing runs on the grid of the cut: the CryoREAD grid for "
+        "--refine_cut density, the input map grid for conservative. Default off.",
+    )
+    parser.add_argument(
+        "--refine_cut_closing_radius",
+        type=int,
+        default=3,
+        help="Radius of --refine_cut_closing in voxels of the grid it runs on, default is 3",
+    )
+    parser.add_argument(
+        "--refine_cut_closing_radius_a",
+        type=float,
+        default=None,
+        help="Radius of --refine_cut_closing in A, in place of --refine_cut_closing_radius: divided by "
+        "the voxel size of the grid the closing runs on (the CryoREAD grid, mask_protein.mrc, for "
+        "--refine_cut density; the input map for conservative) and rounded",
+    )
+    parser.add_argument(
+        "--prob_opening_radius",
+        type=int,
+        default=None,
+        help="Refinement mask (-r): radius of the opening of the CryoREAD probability mask "
+        "(probability > --cutoff_prob), default is --morph_radius",
+    )
+    parser.add_argument(
+        "--prob_closing_radius",
+        type=int,
+        default=None,
+        help="Refinement mask (-r): radius of the closing after that opening, default is --morph_radius",
+    )
+    parser.add_argument(
         "--piece_rule",
         action="store_true",
         help="Refinement mask (-r): also write the piece-rule variant (prot_mask_piece.mrc and "
@@ -1098,6 +1239,16 @@ if __name__ == "__main__":
     if args.piece_rule and args.refinement_mask and args.aggressive:
         parser.error("--piece_rule keeps pieces holding a voxel above the conservative contour; "
                      "it cannot be combined with -a/--aggressive")
+
+    # Opening and closing radii of the CryoREAD probability mask (-r); default -m
+    opening_radius = args.morph_radius if args.prob_opening_radius is None else args.prob_opening_radius
+    prob_closing_radius = args.morph_radius if args.prob_closing_radius is None else args.prob_closing_radius
+    if args.refine_cut_closing and args.refine_cut == "none":
+        logger.warning("--refine_cut_closing does nothing with --refine_cut none (a closing kept inside "
+                       "the uncut mask is the uncut mask); ignored")
+        args.refine_cut_closing = False
+    if args.refine_cut_closing_radius_a is not None and not args.refine_cut_closing:
+        logger.warning("--refine_cut_closing_radius_a only affects --refine_cut_closing; ignored")
 
     # Validate that gpu_id is provided when refinement_mask is enabled
     if args.refinement_mask and args.gpu_id is None:
@@ -1209,7 +1360,24 @@ if __name__ == "__main__":
         # binarize the protein probability map and clean it with opening/closing; with
         # --include_nucleic, add the nucleic classes after the morphology
         nucleic = load_nucleic_probs(output_folder) if args.include_nucleic else None
-        mask = build_refinement_mask(protein_prob, args.cutoff_prob, args.morph_radius, nucleic)
+        mask = build_refinement_mask(
+            protein_prob, args.cutoff_prob, opening_radius, nucleic, closing_radius=prob_closing_radius
+        )
+        # The closing after the cut runs on the grid of the cut: the CryoREAD grid for the
+        # density cut, the input map grid for the conservative cut
+        cut_closing_radius = None
+        if args.refine_cut_closing:
+            grid_path = (
+                input_map_path if args.refine_cut == "conservative"
+                else os.path.join(output_folder, "mask_protein.mrc")
+            )
+            with mrcfile.open(grid_path, permissive=True, header_only=True) as grid:
+                cut_closing_radius = closing_radius_voxels(
+                    args.refine_cut_closing_radius, args.refine_cut_closing_radius_a, grid.voxel_size
+                )
+            logger.info(f"Closing after the {args.refine_cut} cut with ball({cut_closing_radius}) on {grid_path}")
+        cryoread_closing = cut_closing_radius if args.refine_cut == "density" else None
+        map_closing = cut_closing_radius if args.refine_cut == "conservative" else None
 
         # Density-contour fix: CryoREAD predicts protein-probability over the whole
         # density>0 region (segment_map runs with contour=0), not the input contour,
@@ -1218,16 +1386,20 @@ if __name__ == "__main__":
         # those solvent floaters, while keeping all genuine protein density (any number
         # of separate domains/chains — no single-connected-component assumption).
         # With --piece_rule the piece-rule variant is made from the same uncut mask.
-        mask, piece_mask = density_cut_variants(
-            mask, load_input_segment(output_folder), revised_contour, piece_rule=args.piece_rule
+        # Which cut is made is set by --refine_cut (default: the conservative cut, on the input
+        # map grid after the resample).
+        mask, piece_mask = refinement_cut_variants(
+            mask, load_input_segment(output_folder), revised_contour, args.piece_rule,
+            args.refine_cut, cryoread_closing,
         )
         if piece_mask is None:
             remove_piece_outputs(output_folder)
         # With --include_nucleic the same run also makes the masks without the nucleic classes
         if args.include_nucleic:
             nonucleic_mask, nonucleic_piece_mask = nucleic_off_variants(
-                protein_prob, args.cutoff_prob, args.morph_radius,
-                load_input_segment(output_folder), revised_contour, piece_rule=args.piece_rule
+                protein_prob, args.cutoff_prob, opening_radius,
+                load_input_segment(output_folder), revised_contour, piece_rule=args.piece_rule,
+                closing_radius=prob_closing_radius, cut=args.refine_cut, cut_closing_radius=cryoread_closing,
             )
         if nonucleic_mask is None:
             remove_nucleic_off_outputs(output_folder)
@@ -1267,20 +1439,25 @@ if __name__ == "__main__":
         final_out_mask_path_resampled = os.path.join(
             output_folder, "prot_mask_final_resampled.mrc"
         )
+        map_step = map_grid_cut_step(output_folder, args.refine_cut, map_closing)
         resample_refinement_mask(
             final_out_mask_path,
             input_map_path,
             final_out_mask_path_resampled,
-            refinement_settings_for(args.include_nucleic, args.cutoff_prob, args.morph_radius),
+            refinement_settings_for(
+                args.include_nucleic, args.cutoff_prob, opening_radius, prob_closing_radius,
+                args.refine_cut, cut_closing_radius,
+            ),
             REFINEMENT_SETTINGS_FILE,
             reuse_resampled,
+            map_step,
         )
         if piece_mask is not None:
             resample_refinement_mask(
                 piece_out_mask_path,
                 input_map_path,
                 os.path.join(output_folder, PIECE_MASK_RESAMPLED_FILE),
-                piece_rule_settings_for(args.include_nucleic, args.cutoff_prob, args.morph_radius),
+                piece_rule_settings_for(args.include_nucleic, args.cutoff_prob, opening_radius, prob_closing_radius),
                 REFINEMENT_PIECE_SETTINGS_FILE,
                 reuse_resampled,
             )
@@ -1289,16 +1466,22 @@ if __name__ == "__main__":
                 nonucleic_out_mask_path,
                 input_map_path,
                 os.path.join(output_folder, NONUCLEIC_MASK_RESAMPLED_FILE),
-                nucleic_off_settings_for(args.cutoff_prob, args.morph_radius),
+                nucleic_off_settings_for(
+                    args.cutoff_prob, opening_radius, closing_radius=prob_closing_radius,
+                    cut=args.refine_cut, cut_closing_radius=cut_closing_radius,
+                ),
                 NONUCLEIC_SETTINGS_FILE,
                 reuse_resampled,
+                map_step,
             )
         if nonucleic_piece_mask is not None:
             resample_refinement_mask(
                 nonucleic_piece_out_mask_path,
                 input_map_path,
                 os.path.join(output_folder, NONUCLEIC_PIECE_MASK_RESAMPLED_FILE),
-                nucleic_off_settings_for(args.cutoff_prob, args.morph_radius, piece_rule=True),
+                nucleic_off_settings_for(
+                    args.cutoff_prob, opening_radius, piece_rule=True, closing_radius=prob_closing_radius
+                ),
                 NONUCLEIC_PIECE_SETTINGS_FILE,
                 reuse_resampled,
             )
