@@ -148,6 +148,13 @@ There is one file associated with RELION integration of AutoContour:
    - `aggressive`: Set to `True` for more aggressive masking (optional)
    - `cutoff_prob`: Cutoff probability for CryoREAD mask (optional, default: 0.3)
    - `debug`: Set to `True` to enable debug mode (optional)
+   - `refine_cut`: With `refinement_mask`, how the uncut CryoREAD mask is cut: `conservative`, `density` or `none` (optional, default: conservative; see `--refine_cut` above)
+   - `refine_cut_closing`: `True` to close the cut mask (optional, default: False)
+   - `refine_cut_closing_radius`: Radius of that closing in voxels of the grid it runs on (optional, default: 3)
+   - `refine_cut_closing_radius_a`: Radius of that closing in Å, in place of `refine_cut_closing_radius` (optional)
+   - `prob_opening_radius`, `prob_closing_radius`: Radii of the opening and closing of the CryoREAD probability mask (optional, default: `morph_radius`, 3)
+
+   The new parameters are passed to `contour.py` only when set, so an unset parameter takes the `contour.py` default.
 
 4. In the "Running" tab:
    - Set "Number of threads" to 1

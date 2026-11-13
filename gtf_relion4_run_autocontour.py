@@ -19,18 +19,19 @@ from utils import run_subprocess
 import asyncio
 from config import CONDA_PYTHON_PATH
 
-if __name__ == "__main__":
+def str2bool(value):
+    """True/False for a RELION External-job parameter given as text (True, true, 1, yes)."""
+    if isinstance(value, bool):
+        return value
+    if value.strip().lower() in ("true", "1", "yes", "y"):
+        return True
+    if value.strip().lower() in ("false", "0", "no", "n", ""):
+        return False
+    raise argparse.ArgumentTypeError(f"expected True or False, got {value!r}")
 
-    print("[GTF_DEBUG] Full command:", " ".join(sys.argv))
 
-    """<<< Import"""
-
-    """USAGE >>>"""
-    print("This script runs Auto Contour Level Determination from MRC file")
-    """<<< USAGE"""
-
-    """VARIABLES >>>"""
-    print("running ...")
+def build_parser():
+    """The wrapper's options (RELION External-job parameters)."""
     parser = argparse.ArgumentParser()
     # --in_YYY: YYY is the type of the input node: movies, mics, parts, coords, 3dref, or mask,
     parser.add_argument("-i", "--input", "--in_3dref", type=str, help="RELION requirement! Input mrc file Path (relative)")
@@ -50,6 +51,88 @@ if __name__ == "__main__":
     )
     parser.add_argument("-a", "--aggressive", type=bool, help="Use more aggressive mask cutoff when using GMM mask", default=False)
     parser.add_argument("--debug", type=bool, help="Debug mode", default=False)
+    # Refinement-mask options of contour.py (-r). Not passed when not set, so contour.py's defaults apply.
+    parser.add_argument(
+        "--refine_cut",
+        type=str,
+        choices=("conservative", "density", "none"),
+        default=None,
+        help="How the uncut CryoREAD mask is cut: conservative (contour.py default), density (cut at the conservative contour) or none",
+    )
+    parser.add_argument(
+        "--refine_cut_closing",
+        type=str2bool,
+        default=False,
+        help="Close the cut mask and keep it inside the uncut mask (True/False, default False)",
+    )
+    parser.add_argument(
+        "--refine_cut_closing_radius",
+        type=int,
+        default=None,
+        help="Radius of --refine_cut_closing in voxels of the grid it runs on (contour.py default 3)",
+    )
+    parser.add_argument(
+        "--refine_cut_closing_radius_a",
+        type=float,
+        default=None,
+        help="Radius of --refine_cut_closing in A, in place of --refine_cut_closing_radius",
+    )
+    parser.add_argument(
+        "--prob_opening_radius",
+        type=int,
+        default=None,
+        help="Radius of the opening of the CryoREAD probability mask (contour.py default: --morph_radius, 3)",
+    )
+    parser.add_argument(
+        "--prob_closing_radius",
+        type=int,
+        default=None,
+        help="Radius of the closing of the CryoREAD probability mask (contour.py default: --morph_radius, 3)",
+    )
+    return parser
+
+
+def build_contour_cmd(args, input_map_path, output_folder, script_dir):
+    """The contour.py command line for the parsed wrapper options."""
+    cmd = [
+        CONDA_PYTHON_PATH,
+        os.path.abspath(str(Path(script_dir) / "contour.py")),
+        f"--input_map_path={input_map_path}",
+        f"--output_folder={output_folder}",
+        f"--gpu={args.gpus}",
+        f"--batch_size={args.batch}",
+        f"--num_components={args.num_components}",
+        f"--morph_radius={args.morph_radius}",
+        f"--mask_diameter={args.mask_diameter}",
+    ]
+
+    if args.refinement_mask:
+        cmd.append("--refinement_mask")
+    if args.aggressive:
+        cmd.append("--aggressive")
+    for name in ("refine_cut", "refine_cut_closing_radius", "refine_cut_closing_radius_a",
+                 "prob_opening_radius", "prob_closing_radius"):
+        value = getattr(args, name)
+        if value is not None:
+            cmd.append(f"--{name}={value}")
+    if args.refine_cut_closing:
+        cmd.append("--refine_cut_closing")
+    return cmd
+
+
+if __name__ == "__main__":
+
+    print("[GTF_DEBUG] Full command:", " ".join(sys.argv))
+
+    """<<< Import"""
+
+    """USAGE >>>"""
+    print("This script runs Auto Contour Level Determination from MRC file")
+    """<<< USAGE"""
+
+    """VARIABLES >>>"""
+    print("running ...")
+    parser = build_parser()
 
     args, unknown = parser.parse_known_args()
 
@@ -143,23 +226,7 @@ if __name__ == "__main__":
     #     f"--mask_diameter={args.mask_diameter}",
     # ]
     
-    cmd = [
-        CONDA_PYTHON_PATH,
-        os.path.abspath(str(CURR_SCRIPT_PATH / "contour.py")),
-        f"--input_map_path={inargs_parts}",
-        f"--output_folder={outargs_rpath}",
-        f"--gpu={gpu_ids}",
-        f"--batch_size={batch_size}",
-        f"--num_components={args.num_components}",
-        f"--morph_radius={args.morph_radius}",
-        f"--mask_diameter={args.mask_diameter}",
-    ]
-
-
-    if args.refinement_mask:
-        cmd.append("--refinement_mask")
-    if args.aggressive:
-        cmd.append("--aggressive")
+    cmd = build_contour_cmd(args, inargs_parts, outargs_rpath, CURR_SCRIPT_PATH)
 
     print("[GTF_DEBUG] AutoContour Command : ", " ".join(cmd))
 
