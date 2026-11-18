@@ -18,6 +18,7 @@ import matplotlib
 matplotlib.use("Agg")
 from loguru import logger  # type: ignore[import-not-found]
 from utils import run_subprocess_realtime
+import hist_gmm
 import shutil
 import sys
 
@@ -618,16 +619,21 @@ def noise_component(means, use_grad):
     return int(np.argmin(np.abs(means[:, 0])))
 
 
-def fit_mixture(data, n_components, n_init):
+def fit_mixture(data, n_components, n_init, gmm_fit="gmm", hist_bins=1024):
     """Fit the Gaussian mixture of one contour stage by maximum likelihood (EM run to convergence) and log its
     iterations, convergence and fit time. Full covariance, k-means init, seed 0, at most 500 iterations, best of
-    n_init starts; tol is 1e-2 / n_samples because GaussianMixture stops on the per-sample log-likelihood gain."""
+    n_init starts; tol is 1e-2 / n_samples because GaussianMixture stops on the per-sample log-likelihood gain.
+
+    With gmm_fit "hist" the same model is fitted to the binned features (hist_gmm.py)."""
     t0 = time.perf_counter()
-    g = mixture.GaussianMixture(
-        n_components=n_components, covariance_type="full", max_iter=500, n_init=n_init,
-        tol=1e-2 / len(data), random_state=0,
-    )
-    g.fit(data)
+    if gmm_fit == "hist":
+        g = hist_gmm.HistogramGMM(n_components, bins=hist_bins, n_init=n_init, random_state=0).fit(data)
+    else:
+        g = mixture.GaussianMixture(
+            n_components=n_components, covariance_type="full", max_iter=500, n_init=n_init,
+            tol=1e-2 / len(data), random_state=0,
+        )
+        g.fit(data)
     logger.info(
         f"FITSTAT n_components={n_components} n_samples={len(data)} n_iter={g.n_iter_} "
         f"converged={g.converged_} fit_seconds={time.perf_counter() - t0:.3f}"
@@ -645,6 +651,8 @@ def gmm_mask(
     morph_radius=3,
     mask_diameter=95,
     aggressive=False,
+    gmm_fit="gmm",
+    hist_bins=1024,
 ):
     logger.info(f"Input map path: {input_map_path}")
     logger.info(f"Output folder: {output_folder}")
@@ -670,6 +678,13 @@ def gmm_mask(
         map_data = np.where(sphere_mask, map_data, 0)
 
     logger.info(f"Input map shape: {map_data.shape}")
+
+    inside = map_data[sphere_mask] if mask_diameter != 0 else map_data
+    if inside.max() == inside.min():
+        raise ValueError(
+            f"{input_map_path} is flat: every voxel inside the mask sphere is {inside.max()}, so there is no "
+            "density to fit a contour to. An empty class from RELION Class3D gives such a map."
+        )
 
     # apply spherical mask
     non_zero_data = map_data[np.nonzero(map_data)]
@@ -776,7 +791,7 @@ def gmm_mask(
         logger.info(
             f"Fitting feature shape: {data_to_fit.shape} with {effective_num_components} components"  # type: ignore[union-attr]
         )
-        g = fit_mixture(data_to_fit, effective_num_components, n_init)
+        g = fit_mixture(data_to_fit, effective_num_components, n_init, gmm_fit, hist_bins)
 
         # Check if the GMM collapsed any components
         n_components_found = len(np.unique(g.predict(data_to_fit)))
@@ -918,7 +933,7 @@ def gmm_mask(
 
     while retry_count_2 <= max_retries_2:
         logger.info(f"Fitting second GMM with {effective_num_components_2} components")
-        g2 = fit_mixture(new_fit_data, effective_num_components_2, n_init)
+        g2 = fit_mixture(new_fit_data, effective_num_components_2, n_init, gmm_fit, hist_bins)
 
         # Check if components collapsed
         n_components_found_2 = len(np.unique(g2.predict(new_fit_data)))
@@ -1152,6 +1167,14 @@ def build_parser():
         help="Use more aggressive mask cutoff when using GMM mask",
     )
     parser.add_argument(
+        "--gmm_fit",
+        choices=("gmm", "hist"),
+        default="gmm",
+        help="How the two contour mixtures are fitted: gmm (GaussianMixture on every voxel, default) or hist (the "
+        "same mixture fitted by EM to the density binned into --hist_bins bins, gradient exact)",
+    )
+    parser.add_argument("--hist_bins", type=int, default=1024, help="Density bins for --gmm_fit hist, default is 1024")
+    parser.add_argument(
         "-c",
         "--cutoff_prob",
         type=float,
@@ -1304,6 +1327,8 @@ if __name__ == "__main__":
                 morph_radius=args.morph_radius,
                 mask_diameter=args.mask_diameter,
                 aggressive=args.aggressive,
+                gmm_fit=args.gmm_fit,
+                hist_bins=args.hist_bins,
             )
     else:
         revised_contour, mask_percent = gmm_mask(
@@ -1316,6 +1341,8 @@ if __name__ == "__main__":
             morph_radius=args.morph_radius,
             mask_diameter=args.mask_diameter,
             aggressive=args.aggressive,
+            gmm_fit=args.gmm_fit,
+            hist_bins=args.hist_bins,
         )
 
     if args.refinement_mask:
