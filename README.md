@@ -1,6 +1,6 @@
 # DeepMASC
 
-A deep learning based tool to automatically select the best reconstructed 3D maps within a group of maps.
+DeepMASC selects the best map among the 3D classes or initial models of a cryo-EM job (class selection) and makes masks for cryo-EM maps (masking): an enclosing mask for early processing, and a postprocessing mask for resolution estimation that keeps only protein and nucleic-acid density. It also finds the narrowest soft edge at which a mask passes our phase-randomization FSC (PRFSC) criteria.
 
 ## Features
 

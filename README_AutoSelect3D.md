@@ -71,7 +71,7 @@ For installation instructions, see [module/INSTALL.md](module/INSTALL.md).
 **Optional Arguments:**
 * `--debug`: Enable debug mode to generate full output (default: False). When enabled, copy the full cryoREAD output to the output directory for debugging.
 
-* `-r, --reso`: Resolution setting to choose the deep learning model (default: "Low", options are "Low" (>5Å) or "High" (<5Å)). Determines which model checkpoint will be used based on the desired resolution.
+* `-r, --reso`: CryoREAD model used for the protein probabilities (default: "General"). "General" is the general CryoREAD model, "Low" the 5-10 Å model and "High" the 0-3 Å model.
 
 * `-b, --batch`: Batch size to use for CryoREAD prediction. Controls how many boxes are processed simultaneously during the prediction phase.
 
@@ -122,11 +122,11 @@ There are three files associated with RELION integration of AutoSelect3D:
 **Optional Arguments:**
 * `--debug`: Enable debug mode to generate full output (default: False). When enabled, copy the full cryoREAD output to the output directory for debugging.
 
-* `-r, --reso`: Resolution setting to choose the deep learning model (default: "Low", options are "Low" (>5Å) or "High" (<5Å)). Determines which model checkpoint will be used based on the desired resolution.
+* `-r, --reso`: CryoREAD model used for the protein probabilities (default: "General"). "General" is the general CryoREAD model, "Low" the 5-10 Å model and "High" the 0-3 Å model.
 
 * `-b, --batch`: Batch size to use for CryoREAD prediction. Controls how many boxes are processed simultaneously during the prediction phase.
 
-* `--resolution_threshold`: Resolution threshold in Angstroms for filtering maps (default: 30.0). Maps with estimated resolution greater than this threshold will be excluded before CryoREAD processing. This helps avoid processing low-quality maps.
+* `--resolution_threshold`: Resolution threshold in Angstroms for filtering maps (default: 30.0). Maps with FSC 0.5 resolution greater than this threshold will be excluded from the final results. This filtering is applied after CryoREAD processing.
 
 ### RELION GUI Setup Instructions
 
@@ -145,7 +145,7 @@ There are three files associated with RELION integration of AutoSelect3D:
 3. In the "Params" tab, you can set the following parameters:
    - `gpus`: GPU IDs to use for CryoREAD prediction (required), e.g., `0` or `0,1,2`
    - `debug`: Set to `True` to enable debug mode (optional)
-   - `reso`: Resolution setting (optional, Low(>5Å) or High(<5Å))
+   - `reso`: CryoREAD model (optional, General (default), Low or High)
    - `batch`: Batch size for CryoREAD prediction (optional, on modern GPU 8 and 16 works well)
    - `resolution_threshold`: Resolution threshold in Angstroms for filtering maps (optional, default: 30.0)
 
@@ -165,10 +165,10 @@ There are three files associated with RELION integration of AutoSelect3D:
 
 | File                                                                                                                                    | Description                                                                                                                                      |
 |-----------------------------------------------------------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------|
-| {map_name}_CCC_FSC05.txt                                                                                                                | The first line is Real space CCC between CryoREAD prediction probabilities and input map, the second line is FSC 0.5 cutoff between the two maps |
+| {map_name}_CCC_FSC05.txt                                                                                                                | The first line is the real-space CCC between the segmented map and its copy masked where the CryoREAD protein probability is above 0.30 (the selection score), the second line is the FSC 0.5 resolution between the two maps |
 | {map_name}_chain_base_prob.mrc, {map_name}_chain_phosphate_prob.mrc, {map_name}_chain_sugar_prob.mrc, {map_name}_chain_protein_prob.mrc | The predicted probabilities for nitrogenous bases, phosphate backbone, sugar ring, and protein                                                   |
-| selected_model_map.mrc                                                                                                                  | The selected map based on maximum CCC criteria                                                                                                   |
-| {map_name}_mask_protein.mrc                                                                                                             | The generated protein mask based on a custom cutoff value on protein probability                                                                 |
+| selected_model_map.mrc                                                                                                                  | The selected map: the map with the highest CCC among maps that pass the resolution threshold                                                                                                   |
+| {map_name}_mask_protein.mrc                                                                                                             | The protein mask: CryoREAD protein probability above 0.30                                                                 |
 | {map_name}_segment.mrc                                                                                                                  | The resampled and cropped map used as input for CryoREAD                                                                                         |
 
 </details>
