@@ -5,6 +5,7 @@ a few minutes each."""
 import importlib.util
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 import mrcfile
@@ -17,12 +18,27 @@ sys.path.insert(0, str(REPO))
 import contour  # noqa: E402
 
 # the commit before the resize-path fix; the no-resize path must give its output unchanged
-BEFORE_FIX = "798b0b9"
+BEFORE_FIX = "b622838"
+
+
+class _CurrentFit:
+    """Stands in for BayesianGaussianMixture in the BEFORE_FIX module, so both modules fit with
+    contour.fit_mixture and differ only in the resize path."""
+
+    def __init__(self, n_components, n_init, **_):
+        self._n_components, self._n_init = n_components, n_init
+
+    def fit(self, data):
+        self._g = contour.fit_mixture(data, self._n_components, self._n_init)
+        return self
+
+    def __getattr__(self, name):
+        return getattr(self.__dict__["_g"], name)
 
 
 def _flat_solvent_map(path, n=232, seed=0):
     """Sharp-edged protein balls of density 1 in solvent flattened to [-0.002, 0.002]: the
-    solvent is one 8-bit level wide, so its gradient is 0 and its VBGMM component is a narrow
+    solvent is one 8-bit level wide, so its gradient is 0 and its GMM component is a narrow
     spike at density 0. The 95% sphere of a 232^3 box holds more than 5e6 voxels."""
     rng = np.random.default_rng(seed)
     m = rng.uniform(-0.002, 0.002, (n, n, n)).astype(np.float32)
@@ -74,6 +90,7 @@ def _before_fix_module(tmp_path):
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    module.mixture = types.SimpleNamespace(BayesianGaussianMixture=_CurrentFit)
     return module
 
 

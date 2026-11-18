@@ -74,6 +74,15 @@ For installation instructions, see [module/INSTALL.md](module/INSTALL.md).
 * `-d, --mask_diameter`: The diameter of the mask in percentage to the shortest dimension of the map (from 0 to 100), set to 0 to disable (default: 95)
 * `-a, --aggressive`: Use more aggressive mask cutoff when using GMM mask (default: False)
 * `-c, --cutoff_prob`: The cutoff probability for the mask if using CryoREAD mask (default: 0.3)
+* `--include_nucleic`: With `-r`, also keep voxels where CryoREAD's sugar, phosphate or base probability exceeds `--cutoff_prob`, so nucleic-acid density in protein–nucleic complexes is masked with the protein. These voxels are added after the opening/closing of the protein mask (an opening would remove the thin sugar–phosphate backbone) and before the density-contour cut. The same run also writes the refinement mask without the nucleic classes (`prot_mask_nonucleic.mrc`, `prot_mask_nonucleic_resampled.mrc`): the protein-only mask, put through the same density-contour cut. With `--piece_rule` it also writes the piece-rule variant of that mask (`prot_mask_piece_nonucleic.mrc`, `prot_mask_piece_nonucleic_resampled.mrc`). No second CryoREAD run is made. The nucleic-on masks are unchanged by this, and a run without the option removes nucleic-off outputs left by an earlier run. Ignored (with a warning) without `-r` (default: False)
+* `--piece_rule`: With `-r`, also write the piece-rule variant of the refinement mask (`prot_mask_piece.mrc`, `prot_mask_piece_resampled.mrc`) from the same CryoREAD run. The density cut (`--refine_cut density`) drops every voxel at or below the conservative contour; the piece rule instead keeps, whole, every 26-connected piece of the uncut mask that holds at least one voxel above the contour, and drops the other pieces. The primary mask is unchanged by this option. No piece-rule mask is written when `input_segment.mrc` is missing or on another grid (the cut is then skipped too), and a run without the option removes piece-rule outputs left by an earlier run. Cannot be combined with `--aggressive` (the rule is defined at the conservative contour). Ignored (with a warning) without `-r` (default: False)
+* `--refine_cut {conservative,density,none}`: With `-r`, how the uncut CryoREAD mask (probability > `--cutoff_prob`, opening, closing, nucleic classes with `--include_nucleic`) is cut (default: conservative). `conservative`: the uncut mask is resampled to the input map grid and kept only inside the conservative mask `prot_mask.mrc` (the conservative mask is used also with `--aggressive`). `density`: the uncut mask is kept only where the density exceeds the conservative contour, on the CryoREAD grid; this is the cut of earlier versions and gives their masks voxel for voxel. `none`: no cut. The nucleic-off masks get the same cut. The piece-rule masks (`--piece_rule`) are made from the uncut mask whatever the cut. With `conservative` and `none`, `prot_mask_final.mrc` (CryoREAD grid) holds the uncut mask and `prot_mask_final_resampled.mrc` the cut mask
+* `--refine_cut_closing`: With `-r`, close the cut mask with a ball of `--refine_cut_closing_radius` and keep the result inside the uncut mask. The closing runs on the grid of the cut: the CryoREAD grid for `--refine_cut density`, the input map grid for `conservative`; with `none` it does nothing (default: off)
+* `--refine_cut_closing_radius`: Radius of `--refine_cut_closing` in voxels of the grid it runs on (default: 3)
+* `--refine_cut_closing_radius_a`: Radius of `--refine_cut_closing` in Å, in place of `--refine_cut_closing_radius`; divided by the voxel size of the grid the closing runs on and rounded (default: not set)
+* `--prob_opening_radius`: With `-r`, radius of the opening of the CryoREAD probability mask (default: `--morph_radius`)
+* `--prob_closing_radius`: With `-r`, radius of the closing after that opening (default: `--morph_radius`)
+* `--resume`: Reuse existing GMM/CryoREAD outputs in the output folder; the resampled mask is reused only if `refinement_mask_settings.json` records the same `--include_nucleic`, `--cutoff_prob`, `--morph_radius`, probability-mask radii and cut options (default: False). The resampled piece-rule mask has its own record, `refinement_mask_piece_settings.json`, and the resampled nucleic-off masks have theirs, `refinement_mask_nonucleic_settings.json` and `refinement_mask_nonucleic_piece_settings.json` (the records of the same masks made without `--include_nucleic`). A resampled mask is never reused when CryoREAD ran again in the same call.
 * `--debug`: Enable debug mode (default: False)
 
 ### Examples
@@ -139,6 +148,13 @@ There is one file associated with RELION integration of AutoContour:
    - `aggressive`: Set to `True` for more aggressive masking (optional)
    - `cutoff_prob`: Cutoff probability for CryoREAD mask (optional, default: 0.3)
    - `debug`: Set to `True` to enable debug mode (optional)
+   - `refine_cut`: With `refinement_mask`, how the uncut CryoREAD mask is cut: `conservative`, `density` or `none` (optional, default: conservative; see `--refine_cut` above)
+   - `refine_cut_closing`: `True` to close the cut mask (optional, default: False)
+   - `refine_cut_closing_radius`: Radius of that closing in voxels of the grid it runs on (optional, default: 3)
+   - `refine_cut_closing_radius_a`: Radius of that closing in Å, in place of `refine_cut_closing_radius` (optional)
+   - `prob_opening_radius`, `prob_closing_radius`: Radii of the opening and closing of the CryoREAD probability mask (optional, default: `morph_radius`, 3)
+
+   The new parameters are passed to `contour.py` only when set, so an unset parameter takes the `contour.py` default.
 
 4. In the "Running" tab:
    - Set "Number of threads" to 1
@@ -156,10 +172,10 @@ There is one file associated with RELION integration of AutoContour:
 
 1. (Optional) Apply a spherical mask (diameter controlled by `--mask_diameter`, default: 95% of the map's smallest dimension, set to 0 to disable) to eliminate padding skip artifacts in the corners.
 2. Extract all intensity and gradient features from the map where the value is non-zero.
-3. Apply a Bayesian GMM (Gaussian Mixture Model) to classify non-zero voxels in the previous step into a specified number of components (controlled by `--num_components`, default: 2) using the features.
-4. The component with mean intensity closest to zero is labeled noise and excluded from the mask.
+3. Fit a Gaussian mixture model (GMM) to the features of the non-zero voxels from the previous step and classify each voxel into one of a specified number of components (controlled by `--num_components`, default: 2). The GMM is fitted by maximum likelihood (EM run to convergence: full covariance, k-means initialization, best of 3 starts, tolerance 1e-2 divided by the number of voxels, at most 500 iterations, random seed 0). Maps with 5 million or more non-zero voxels are fitted on a downsampled copy and classified at full resolution.
+4. The component with the lowest mean gradient is labeled noise and excluded from the mask; the conservative contour is the highest density in that component. If a component is left empty or the contour comes out negative, the fit is retried once with one extra component.
 5. (Optional) Morphological operations are applied. Closing (fills holes) followed by opening (removes isolated points) using a spherical kernel with radius controlled by `--morph_radius` (default: 3 pixels, set to 0 to disable) to clean the mask.
-6. (Optional) If aggressive masking is enabled (`--aggressive`), a secondary GMM further splits the retained voxels to remove weaker signal regions.
+6. (Optional) If aggressive masking is enabled (`--aggressive`), a second 2-component GMM, fitted the same way, further splits the retained voxels to remove weaker signal regions.
 7. The final binary mask is saved as "prot_mask_final.mrc", preserving original voxel dimensions and header metadata. If `--plot_all` is enabled, histograms for each component will be saved.
 8. (Optional) When `--refinement_mask` is used, the mask's contour level feeds into CryoREAD's neural network for detailed protein segmentation.
 
@@ -171,8 +187,8 @@ There is one file associated with RELION integration of AutoContour:
 
 | File                                | Description                                                                                                                              |
 |-------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------|
-| prot_mask_final.mrc                 | The final binary mask output. This will be either the GMM-based mask or CryoREAD-refined mask depending on your settings                 |
-| prot_mask_final_resampled.mrc       | The final mask resampled to match the original input map dimensions (resampled via Chimera when using `--refinement_mask`, otherwise a symlink to prot_mask_final.mrc) |
+| prot_mask_final.mrc                 | The final binary mask output. This will be either the GMM-based mask or CryoREAD-refined mask depending on your settings. With `-r` it is on the CryoREAD grid, and with `--refine_cut conservative` (default) or `none` it holds the uncut mask |
+| prot_mask_final_resampled.mrc       | The final mask resampled to match the original input map dimensions (resampled via Chimera when using `--refinement_mask`, then cut by the conservative mask with `--refine_cut conservative`; otherwise a symlink to prot_mask_final.mrc). With `-r` this is the refinement mask to use |
 | prot_mask.mrc                       | The conservative GMM-based binary mask, the same as prot_mask_final.mrc if `--aggressive` is not used and not using  `--refinement_mask` |
 | prot_mask_aggressive.mrc            | The aggressive GMM-based binary mask, the same as prot_mask_final.mrc if `--aggressive` is used and not using  `--refinement_mask`       |
 | {input_name}_hist_overall.png       | Overall density distribution histogram showing original and masked data distributions                                                    |
@@ -189,6 +205,12 @@ When using `--refinement_mask`, additional files are generated:
 | 2nd_stage_detection/chain_phosphate_prob.mrc | Phosphate probability map from CryoREAD                                                      |
 | 2nd_stage_detection/chain_sugar_prob.mrc     | Sugar probability map from CryoREAD                                                          |
 | CCC_FSC05.txt                             | Cross-Correlation between input map and masked volume and FSC 0.5 cutoff value from CryoREAD |
+| prot_mask_piece.mrc                       | Piece-rule variant of the refinement mask on the CryoREAD grid (with `--piece_rule`)          |
+| prot_mask_piece_resampled.mrc             | Piece-rule variant resampled to the original input map (with `--piece_rule`)                 |
+| prot_mask_nonucleic.mrc                   | Refinement mask without the nucleic classes on the CryoREAD grid (with `--include_nucleic`)   |
+| prot_mask_nonucleic_resampled.mrc         | Refinement mask without the nucleic classes resampled to the original input map (with `--include_nucleic`) |
+| prot_mask_piece_nonucleic.mrc             | Piece-rule variant of the mask without the nucleic classes on the CryoREAD grid (with `--include_nucleic --piece_rule`) |
+| prot_mask_piece_nonucleic_resampled.mrc   | Piece-rule variant of the mask without the nucleic classes resampled to the original input map (with `--include_nucleic --piece_rule`) |
 
 </details>
 

@@ -3,7 +3,7 @@ from loguru import logger
 import argparse
 import os
 import glob
-from deepmasc_core import process_map_files
+from deepmasc_core import RESO_CHOICES, process_map_files
 
 
 if __name__ == "__main__":
@@ -29,10 +29,10 @@ if __name__ == "__main__":
     parser.add_argument(
         "-r",
         "--reso",
-        choices=["Low", "High"],
+        choices=list(RESO_CHOICES),
         type=str,
-        help="Resolution to choose the deep learning model",
-        default="Low",
+        help="CryoREAD model: General (default), Low (5-10 A model) or High (0-3 A model)",
+        default="General",
     )
     parser.add_argument(
         "--dryrun",
@@ -53,7 +53,7 @@ if __name__ == "__main__":
     os.makedirs(args.output, exist_ok=True)
 
     # Determine resolution of model to use
-    reso_input = 8.0 if args.reso == "Low" else 2.0
+    reso_input = RESO_CHOICES[args.reso]
 
     # Resolution threshold for filtering
     resolution_threshold = args.resolution_threshold
