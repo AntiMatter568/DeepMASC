@@ -37,7 +37,15 @@ def build_parser():
     parser.add_argument("-i", "--input", "--in_3dref", type=str, help="RELION requirement! Input mrc file Path (relative)")
     parser.add_argument("-o", "--output", type=str, help="RELION requirement! Output job directory path (relative)")
     parser.add_argument("-g", "--gpus", type=str, help="GPU ID to use for CryoREAD prediction", default="0")
-    parser.add_argument("-b", "--batch", type=int, help="Batch size to use for CryoREAD prediction", default=4)
+    parser.add_argument("-b", "--batch", "--batch_size", type=int, help="Batch size to use for CryoREAD prediction", default=4)
+    parser.add_argument("-p", "--plot_all", type=str2bool, default=False, help="Plot all mixture components (True/False, default False)")
+    parser.add_argument(
+        "-c",
+        "--cutoff_prob",
+        type=float,
+        default=None,
+        help="Cutoff probability for the CryoREAD refinement mask (contour.py default 0.3)",
+    )
     parser.add_argument("-n", "--num_components", type=int, default=2, help="Number of components for mixture model")
     parser.add_argument("-r", "--refinement_mask", type=str2bool, help="Generate more fine-grained mask for refinement", default=False)
     parser.add_argument("-m", "--morph_radius", type=int, default=3, help="The radius for morphological operations (opening, closing)")
@@ -70,7 +78,8 @@ def build_parser():
         "--refine_cut_closing",
         type=str2bool,
         default=False,
-        help="Close the cut mask and keep it inside the uncut mask (True/False, default False)",
+        help="Close the cut mask with a ball of radius --refine_cut_closing_radius (contour.py default 3 voxels) or "
+        "--refine_cut_closing_radius_a (in A) and keep it inside the uncut mask (True/False, default False)",
     )
     parser.add_argument(
         "--refine_cut_closing_radius",
@@ -117,6 +126,10 @@ def build_contour_cmd(args, input_map_path, output_folder, script_dir):
         cmd.append("--refinement_mask")
     if args.aggressive:
         cmd.append("--aggressive")
+    if args.plot_all:
+        cmd.append("--plot_all")
+    if args.cutoff_prob is not None:
+        cmd.append(f"--cutoff_prob={args.cutoff_prob}")
     for name in ("refine_cut", "refine_cut_closing_radius", "refine_cut_closing_radius_a",
                  "prob_opening_radius", "prob_closing_radius"):
         value = getattr(args, name)
