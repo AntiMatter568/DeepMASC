@@ -12,9 +12,13 @@ Widths are tried from 5 px in 5 px steps (5, 10, 15, ...). For each width the to
 
 The search stops at the first width whose `prfsc_pass` is true. That width is the optimal soft edge.
 
-A mask that never passes stops at the first width whose soft mask is non-zero on any of the six faces of the box. That width is still evaluated, its values are kept, and the result is flagged as having no passing width (`prfsc_pass` false, `no_passing_width` true, stop reason `box_edge`). A width larger than the box is not tried; the search then stops at the last width tried with stop reason `box_size`. This only happens for a mask that never reaches a box face, for example an empty one.
+Widths whose soft mask reaches a face of the box are evaluated like any other width, so the search goes on past the box face. A width larger than the box (the largest box dimension in pixels) is not tried. A mask that never passes therefore stops at the last width tried; that width's values are kept and the result is flagged as having no passing width (`prfsc_pass` false, `no_passing_width` true, stop reason `box_size`). This is the rule used in the paper.
+
+With `--stop_at_box_edge` (the rule of earlier versions) the search instead stops at the first failing width whose soft mask is non-zero on any of the six faces of the box, with stop reason `box_edge`. On the paper's high-resolution maps this rule reported no passing width for some masks that pass at a wider edge past the face.
 
 Widths that already have a `cell.json` in the output folder are not recomputed, so an interrupted search resumes where it stopped.
+
+The search relies on the PRFSC check, which passes every mask when the half maps' unmasked FSC is below 0.8 at the first Fourier shell; see `README_MaskEvaluation.md`.
 
 ## Soft mask
 
@@ -46,10 +50,11 @@ python optimal_soft_edge_relion.py \
 | `--reference_fsc` | `masked` (default) or `unmasked`: the FSC on which the reference crossing of clause 1 is read |
 | `--reference_threshold` | `0.143` (default) or `0.5`: the threshold of the reference crossing |
 | `--margin_shells` | Whole shells, default 0: the phase randomized zero must lie at least this many shells coarser than the reference crossing |
+| `--stop_at_box_edge` | Stop at the first failing width whose soft mask reaches a box face (the rule of earlier versions); default off: scan up to the box size, as in the paper |
 
-The last three options set clause 1 of the PRFSC criterion; their meaning is in `README_MaskEvaluation.md`. **The defaults (masked FSC, 0.143, 0 shells) are the paper's criteria.** The search returns the narrowest width that passes under the chosen criterion, so a stricter setting can move the optimal width or leave no passing width. A `cell.json` written under a different criterion is not reused when a search is resumed.
+The last three options set clause 1 of the PRFSC criterion; their meaning is in `README_MaskEvaluation.md`. **The defaults (masked FSC, 0.143, 0 shells, no stop at the box face) are the paper's criteria and search rule.** The search returns the narrowest width that passes under the chosen criterion, so a stricter setting can move the optimal width or leave no passing width. A `cell.json` written under a different criterion is not reused when a search is resumed.
 
-The RELION External job `gtf_relion4_run_optimal_soft_edge.py` takes the same options (`-i` is the mask, `-o` the job directory).
+The RELION External job `gtf_relion4_run_optimal_soft_edge.py` takes the same options (`-i` is the mask, `-o` the job directory; `--stop_at_box_edge` takes `True` or `False`).
 
 ## Speed
 

@@ -126,7 +126,7 @@ There are three files associated with RELION integration of AutoSelect3D:
 
 * `-b, --batch`: Batch size to use for CryoREAD prediction. Controls how many boxes are processed simultaneously during the prediction phase.
 
-* `--resolution_threshold`: Resolution threshold in Angstroms for filtering maps (default: 30.0). Maps with FSC 0.5 resolution greater than this threshold will be excluded from the final results. This filtering is applied after CryoREAD processing.
+* `--resolution_threshold`: Resolution threshold in Å (default: 30.0). Classes whose RELION estimated resolution (`rlnEstimatedResolution` in `model.star`) is worse than this are excluded before CryoREAD runs. The command-line tool (`main.py`) instead excludes maps by the FSC 0.5 resolution between `input_segment.mrc` and `mask_protein.mrc`, after CryoREAD.
 
 ### RELION GUI Setup Instructions
 

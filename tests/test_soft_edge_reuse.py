@@ -112,11 +112,11 @@ def test_search_computes_the_distance_once_for_all_widths(never_passing, tmp_pat
     real = sem.distance_transform_edt
     monkeypatch.setattr(sem, "distance_transform_edt", lambda *a, **k: calls.append(1) or real(*a, **k))
     r = run_search(never_passing, tmp_path / "out", extend_inimask=extend)
-    assert [c["width"] for c in r["widths_tried"]] == [5, 10] and r["stop_reason"] == "box_edge"
+    assert [c["width"] for c in r["widths_tried"]] == [5, 10, 15, 20] and r["stop_reason"] == "box_size"
     assert len(calls) == n_transforms
     data = np.asarray(mrcfile.open(never_passing / "emd_1_mask.mrc").data)
     with mrcfile.open(r["optimal_mask_path"]) as f:
-        assert np.array_equal(f.data, legacy_soft_edge(data, 10, extend=extend).astype(np.float32))
+        assert np.array_equal(f.data, legacy_soft_edge(data, 20, extend=extend).astype(np.float32))
 
 
 def test_search_resumed_with_every_width_cached_computes_nothing(never_passing, tmp_path, fake_postprocess_fail,

@@ -11,6 +11,8 @@ The script analyzes FSC curves from RELION PostProcess jobs and reports whether 
 
 Crossings are shell values and are not interpolated. The 0.143 resolution is the resolution of the last shell at or above 0.143 before the first shell below it. The phase randomized zero is the resolution of the first shell with a value at or below 0. If the masked FSC never drops below 0.143, the phase randomized FSC never reaches 0, or the masked FSC never reaches 0 after its 0.143 drop, the mask fails.
 
+**Half maps with little low-resolution agreement.** `relion_postprocess` starts phase randomization at the first shell where the unmasked half-map FSC falls below 0.8 (`--randomize_at_fsc 0.8`). If the unmasked FSC is already below 0.8 at the first Fourier shell, randomization starts at the first shell, the randomized half maps share no signal, and clause 1 passes for every mask. The tool does not detect this. The paper removed such entries at curation. Check that the unmasked FSC is at least 0.8 at the first shell before you trust a pass.
+
 ## Options for clause 1
 
 Clause 1 compares the phase randomized zero with a reference crossing. Three options choose the reference. **The defaults are the paper's criteria** (masked FSC, 0.143, no margin); change them only to apply a different criterion, and the output records which one was used.

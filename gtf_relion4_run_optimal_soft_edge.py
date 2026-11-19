@@ -14,6 +14,16 @@ from eval_refinement_mask import add_criterion_arguments
 from soft_edge_mask import add_edt_backend_arguments
 from optimal_soft_edge_relion import run_soft_edge_search
 
+
+def _true_false(value):
+    """True/False for a RELION External-job parameter given as text (True, true, 1, yes)."""
+    v = str(value).strip().lower()
+    if v in ("true", "1", "yes", "y"):
+        return True
+    if v in ("false", "0", "no", "n", ""):
+        return False
+    raise argparse.ArgumentTypeError(f"expected True or False, got {value!r}")
+
 if __name__ == "__main__":
     print("[GTF_DEBUG] Full command:", " ".join(sys.argv))
 
@@ -70,6 +80,13 @@ if __name__ == "__main__":
 
     add_edt_backend_arguments(parser)
     add_criterion_arguments(parser)
+    parser.add_argument(
+        "--stop_at_box_edge",
+        type=_true_false,
+        default=False,
+        help="True: stop at the first failing width whose soft mask reaches a box face (the rule of earlier "
+        "versions). Default False: scan on up to the box size, as in the paper",
+    )
 
     args, unknown = parser.parse_known_args()
 
@@ -91,6 +108,7 @@ if __name__ == "__main__":
     print("[GTF_DEBUG] reference_fsc       : %s" % args.reference_fsc)
     print("[GTF_DEBUG] reference_threshold : %s" % args.reference_threshold)
     print("[GTF_DEBUG] margin_shells       : %s" % args.margin_shells)
+    print("[GTF_DEBUG] stop_at_box_edge    : %s" % args.stop_at_box_edge)
 
     assert os.path.exists(inargs_mask), (
         f"# Logical Error: Input mask file ({inargs_mask}) must exist."
@@ -121,6 +139,7 @@ if __name__ == "__main__":
         reference_fsc=args.reference_fsc,
         reference_threshold=args.reference_threshold,
         margin_shells=args.margin_shells,
+        stop_at_box_edge=args.stop_at_box_edge,
     )
 
     print("[GTF_DEBUG] Optimal soft edge found:")
