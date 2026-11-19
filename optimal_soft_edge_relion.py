@@ -156,6 +156,7 @@ def run_soft_edge_search(
     reference_fsc: str = "masked",
     reference_threshold: float = 0.143,
     margin_shells: int = 0,
+    stop_at_box_edge: bool = False,
 ) -> dict:
     """
     Search for the optimal soft edge: the narrowest width (px) at which the mask passes the PRFSC
@@ -163,9 +164,12 @@ def run_soft_edge_search(
 
     Widths 5, 10, 15 ... px are tried in order. For each: soft mask, relion_postprocess with the
     half maps, evaluation (eval_refinement_mask). The search stops at the first width that passes.
-    A mask that never passes stops at the first width whose soft mask is non-zero on a box face
-    (that width is evaluated, kept and flagged "no passing width", stop reason "box_edge"). A width
-    larger than the box is not tried (stop reason "box_size"). Widths with a cell.json from an
+    Widths whose soft mask reaches a box face are evaluated like any other, so a mask that never
+    passes is scanned up to the box size: a width larger than the box is not tried, and the last
+    width is kept and flagged "no passing width" (stop reason "box_size"). This is the rule of the
+    paper. With stop_at_box_edge (the rule of earlier versions) the search instead stops at the
+    first failing width whose soft mask is non-zero on a box face (stop reason "box_edge"). Widths
+    with a cell.json from an
     earlier run under the same criterion are not recomputed.
 
     The pass verdict is the PRFSC criterion of eval_refinement_mask.evaluate_mask3d; its three
@@ -187,6 +191,8 @@ def run_soft_edge_search(
         reference_fsc: "masked" (default) or "unmasked": FSC of the clause 1 reference crossing
         reference_threshold: 0.143 (default) or 0.5: threshold of the reference crossing
         margin_shells: shells (default 0) by which the phase randomized zero must precede it
+        stop_at_box_edge: stop at the first failing width that reaches a box face (default False:
+            scan on up to the box size)
 
     Returns:
         dict with the chosen width, the verdict, the stop reason and every width tried
@@ -259,7 +265,7 @@ def run_soft_edge_search(
         if cell["prfsc_pass"]:
             stop_reason = "pass"
             break
-        if cell["touches_box"]:
+        if cell["touches_box"] and stop_at_box_edge:
             stop_reason = "box_edge"
             break
         if width + STEP_WIDTH > box:
@@ -362,6 +368,9 @@ if __name__ == "__main__":
     parser.add_argument("-j", "--n_threads", type=int, default=os.cpu_count(),
                         help="The number of threads for relion_mask_create, default is all CPU cores")  # fmt: skip
     add_criterion_arguments(parser)
+    parser.add_argument("--stop_at_box_edge", action="store_true",
+                        help="Stop at the first failing width whose soft mask reaches a box face (the rule of "
+                        "earlier versions). Default: scan on up to the box size, as in the paper")  # fmt: skip
     args = parser.parse_args()
 
     try:
@@ -380,6 +389,7 @@ if __name__ == "__main__":
             reference_fsc=args.reference_fsc,
             reference_threshold=args.reference_threshold,
             margin_shells=args.margin_shells,
+            stop_at_box_edge=args.stop_at_box_edge,
         )
         print(
             f"\nFINAL RESULT: soft edge width {summary['optimal_soft_edge_width']} px, "

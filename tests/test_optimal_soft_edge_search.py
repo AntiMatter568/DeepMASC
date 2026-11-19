@@ -68,9 +68,25 @@ def test_narrowest_width_when_a_later_one_passes(inputs, tmp_path, fake_postproc
     assert r["optimal_soft_edge_width"] == 10 and r["prfsc_pass"] is True and r["stop_reason"] == "pass"
 
 
-def test_never_passing_mask_stops_at_the_box_face(inputs, tmp_path, fake_postprocess):
+def test_never_passing_mask_is_scanned_past_the_box_face_up_to_the_box_size(inputs, tmp_path, fake_postprocess):
     calls = fake_postprocess(set())
     r = search(inputs, tmp_path)
+    assert calls == [5, 10, 15, 20]                          # box 24: 25 is not tried
+    assert r["optimal_soft_edge_width"] == 20
+    assert r["prfsc_pass"] is False and r["no_passing_width"] is True and r["stop_reason"] == "box_size"
+
+
+def test_a_width_past_the_box_face_can_pass(inputs, tmp_path, fake_postprocess):
+    fake_postprocess({15})                                   # 10 reaches the face and fails, 15 passes
+    r = search(inputs, tmp_path)
+    assert r["optimal_soft_edge_width"] == 15 and r["prfsc_pass"] is True and r["stop_reason"] == "pass"
+    r = search(inputs, tmp_path / "stop", stop_at_box_edge=True)
+    assert r["optimal_soft_edge_width"] == 10 and r["prfsc_pass"] is False and r["stop_reason"] == "box_edge"
+
+
+def test_stop_at_box_edge_stops_at_the_box_face(inputs, tmp_path, fake_postprocess):
+    calls = fake_postprocess(set())
+    r = search(inputs, tmp_path, stop_at_box_edge=True)
     assert calls == [5, 10]
     assert r["optimal_soft_edge_width"] == 10
     assert r["prfsc_pass"] is False and r["no_passing_width"] is True and r["stop_reason"] == "box_edge"
@@ -103,7 +119,7 @@ def test_resume_continues_after_the_last_evaluated_width(inputs, tmp_path, fake_
     out = tmp_path / "out"
     os.remove(out / "soft_edge_10" / "cell.json")          # as if the run stopped before width 10 finished
     search(inputs, tmp_path)
-    assert calls == [5, 10, 10]
+    assert calls == [5, 10, 15, 20, 10]                       # only the unfinished width runs again
 
 
 def test_summary_lists_every_width_with_resolutions(inputs, tmp_path, fake_postprocess):
@@ -224,6 +240,6 @@ def test_resume_does_not_reuse_widths_evaluated_under_another_criterion(big_inpu
 
 def test_no_passing_width_under_a_strict_criterion(big_inputs, tmp_path, pr_zero_by_width):
     pr_zero_by_width(SHELLS)
-    r = search(big_inputs, tmp_path, margin_shells=3)         # needs the zero at shell 0, never reached
+    r = search(big_inputs, tmp_path, margin_shells=3, stop_at_box_edge=True)   # zero at shell 0 never reached
     assert r["prfsc_pass"] is False and r["no_passing_width"] is True and r["stop_reason"] == "box_edge"
     assert r["optimal_soft_edge_width"] == 25
