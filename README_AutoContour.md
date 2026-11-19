@@ -80,7 +80,7 @@ For installation instructions, see [module/INSTALL.md](module/INSTALL.md).
 * `--protein_only`: With `-r`, leave the nucleic classes out: the protein-only mask, which was the default of earlier versions. Ignored (with a warning) without `-r` (default: off)
 * `--piece_rule`: With `-r`, also write the piece-rule variant of the refinement mask (`prot_mask_piece.mrc`, `prot_mask_piece_resampled.mrc`) from the same CryoREAD run. The density cut (`--refine_cut density`) drops every voxel at or below the conservative contour; the piece rule instead keeps, whole, every 26-connected piece of the uncut mask that holds at least one voxel above the contour, and drops the other pieces. The primary mask is unchanged by this option. No piece-rule mask is written when `input_segment.mrc` is missing or on another grid (the cut is then skipped too), and a run without the option removes piece-rule outputs left by an earlier run. Cannot be combined with `--aggressive` (the rule is defined at the conservative contour). Ignored (with a warning) without `-r` (default: False)
 * `--refine_cut {conservative,density,none}`: With `-r`, how the uncut CryoREAD mask (probability > `--cutoff_prob`, opening, closing, nucleic classes unless `--protein_only`) is cut (default: conservative). `conservative`: the uncut mask is resampled to the input map grid and kept only inside the conservative mask `prot_mask.mrc` (the conservative mask is used also with `--aggressive`). `density`: the uncut mask is kept only where the density exceeds the conservative contour, on the CryoREAD grid; this is the cut of earlier versions and gives their masks voxel for voxel. `none`: no cut. The nucleic-off masks get the same cut. The piece-rule masks (`--piece_rule`) are made from the uncut mask whatever the cut. With `conservative` and `none`, `prot_mask_final.mrc` (CryoREAD grid) holds the uncut mask and `prot_mask_final_resampled.mrc` the cut mask
-* `--refine_cut_closing`: With `-r`, close the cut mask with a ball of `--refine_cut_closing_radius` and keep the result inside the uncut mask. The closing runs on the grid of the cut: the CryoREAD grid for `--refine_cut density`, the input map grid for `conservative`; with `none` it does nothing (default: off)
+* `--refine_cut_closing`: With `-r`, close the cut mask with a ball of radius `--refine_cut_closing_radius` (default 3 voxels) or `--refine_cut_closing_radius_a` (in Å) and keep the result inside the uncut mask. The closing runs on the grid of the cut: the CryoREAD grid for `--refine_cut density`, the input map grid for `conservative`; with `none` it does nothing (default: off)
 * `--refine_cut_closing_radius`: Radius of `--refine_cut_closing` in voxels of the grid it runs on (default: 3)
 * `--refine_cut_closing_radius_a`: Radius of `--refine_cut_closing` in Å, in place of `--refine_cut_closing_radius`; divided by the voxel size of the grid the closing runs on and rounded (default: not set)
 * `--prob_opening_radius`: With `-r`, radius of the opening of the CryoREAD probability mask (default: `--morph_radius`)
@@ -142,18 +142,18 @@ There is one file associated with RELION integration of AutoContour:
 
 3. In the "Params" tab, you can set the following parameters:
    - `gpus`: GPU IDs to use for CryoREAD prediction (required), e.g., `0` or `0,1`
-   - `plot_all`: Set to `True` to generate component plots (optional)
+   - `plot_all`: Set to `True` to generate component plots (optional, `True` or `False`)
    - `num_components`: Number of components for mixture model (optional, default: 2)
    - `refinement_mask`: Set to `True` to use CryoREAD for fine-grained masking (optional, `True` or `False`)
    - `protein_only`: With `refinement_mask`, `True` leaves the nucleic-acid classes out of the mask (optional, default: False, nucleic acid is masked with the protein)
-   - `batch_size`: Batch size for CryoREAD prediction (optional, default: 8)
+   - `batch_size`: Batch size for CryoREAD prediction (optional, default: 4)
    - `morph_radius`: Radius for morphological operations (optional, default: 3)
    - `mask_diameter`: Diameter of spherical mask in percentage (optional, default: 95)
    - `aggressive`: Set to `True` for more aggressive masking (optional, `True` or `False`)
    - `cutoff_prob`: Cutoff probability for CryoREAD mask (optional, default: 0.3)
    - `debug`: Set to `True` to enable debug mode (optional, `True` or `False`)
    - `refine_cut`: With `refinement_mask`, how the uncut CryoREAD mask is cut: `conservative`, `density` or `none` (optional, default: conservative; see `--refine_cut` above)
-   - `refine_cut_closing`: `True` to close the cut mask (optional, default: False)
+   - `refine_cut_closing`: `True` to close the cut mask with a ball of radius `refine_cut_closing_radius` (default 3 voxels) or `refine_cut_closing_radius_a` (in Å), keeping the result inside the uncut mask (optional, default: False)
    - `refine_cut_closing_radius`: Radius of that closing in voxels of the grid it runs on (optional, default: 3)
    - `refine_cut_closing_radius_a`: Radius of that closing in Å, in place of `refine_cut_closing_radius` (optional)
    - `prob_opening_radius`, `prob_closing_radius`: Radii of the opening and closing of the CryoREAD probability mask (optional, default: `morph_radius`, 3)

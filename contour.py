@@ -1219,7 +1219,8 @@ def build_parser():
     parser.add_argument(
         "--refine_cut_closing",
         action="store_true",
-        help="Refinement mask (-r): close the cut mask with a ball of --refine_cut_closing_radius and keep "
+        help="Refinement mask (-r): close the cut mask with a ball of radius --refine_cut_closing_radius (default 3 "
+        "voxels) or --refine_cut_closing_radius_a (in A) and keep "
         "the result inside the uncut mask. The closing runs on the grid of the cut: the CryoREAD grid for "
         "--refine_cut density, the input map grid for conservative. Default off.",
     )

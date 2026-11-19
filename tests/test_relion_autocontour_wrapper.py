@@ -77,3 +77,15 @@ def test_protein_only_is_passed_through():
     assert cmd[-1] == "--protein_only"
     assert not _contour_args(cmd).include_nucleic
     assert "--protein_only" not in _cmd(["--refinement_mask", "True", "--protein_only", "False"])
+
+
+def test_plot_all_cutoff_prob_and_batch_size_are_passed_through():
+    cmd = _cmd(["--refinement_mask", "True", "--plot_all", "True", "--cutoff_prob", "0.25", "--batch_size", "16"])
+    a = _contour_args(cmd)
+    assert a.plot_all and a.cutoff_prob == 0.25 and a.batch_size == 16
+
+
+def test_unset_plot_all_and_cutoff_prob_keep_the_contour_defaults():
+    cmd = _cmd(["--refinement_mask", "True", "--plot_all", "False"])
+    assert not any(c.startswith(("--plot_all", "--cutoff_prob")) for c in cmd)
+    assert _contour_args(cmd).cutoff_prob == 0.3
