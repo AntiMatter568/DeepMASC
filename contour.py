@@ -92,7 +92,7 @@ def run_cryoREAD(
         return False
 
 
-# CryoREAD classes added to the refinement mask by --include_nucleic. Each is an independent
+# CryoREAD classes added to the refinement mask (default; --protein_only leaves them out). Each is an independent
 # sigmoid probability; the base-type classes (A, UT, C, G) are subsumed by "base".
 NUCLEIC_CLASSES = ("sugar", "phosphate", "base")
 
@@ -125,7 +125,7 @@ PIECE_RULE_STRUCTURE = np.ones((3, 3, 3), bool)
 PIECE_MASK_FILE = "prot_mask_piece.mrc"
 PIECE_MASK_RESAMPLED_FILE = "prot_mask_piece_resampled.mrc"
 
-# Outputs of the nucleic-off variants: with --include_nucleic, the refinement mask the same run
+# Outputs of the nucleic-off variants: unless --protein_only, the refinement mask the same run
 # gives without the nucleic classes (cut at c, and the piece-rule variant with --piece_rule).
 NONUCLEIC_MASK_FILE = "prot_mask_nonucleic.mrc"
 NONUCLEIC_MASK_RESAMPLED_FILE = "prot_mask_nonucleic_resampled.mrc"
@@ -1189,12 +1189,22 @@ def build_parser():
     parser.add_argument("--debug", action="store_true", help="Enable debug mode")
     parser.add_argument(
         "--include_nucleic",
+        dest="include_nucleic",
         action="store_true",
+        default=True,
         help="Refinement mask (-r): also keep voxels whose CryoREAD sugar, phosphate or base "
         "probability exceeds --cutoff_prob, so nucleic-acid density is masked with the protein. "
-        "Default off (protein only). The same run also writes the refinement mask without the "
-        "nucleic classes (prot_mask_nonucleic.mrc and prot_mask_nonucleic_resampled.mrc, and "
+        "This is the default (the paper's DeepMASC postprocessing mask); the flag is kept for older "
+        "command lines. The same run also writes the refinement mask without the nucleic classes "
+        "(prot_mask_nonucleic.mrc and prot_mask_nonucleic_resampled.mrc, and "
         "prot_mask_piece_nonucleic*.mrc with --piece_rule).",
+    )
+    parser.add_argument(
+        "--protein_only",
+        dest="include_nucleic",
+        action="store_false",
+        help="Refinement mask (-r): leave the CryoREAD nucleic-acid classes out (protein-only mask, "
+        "the default of earlier versions)",
     )
     parser.add_argument(
         "--refine_cut",
@@ -1255,8 +1265,8 @@ if __name__ == "__main__":
     parser = build_parser()
     args = parser.parse_args()
 
-    if args.include_nucleic and not args.refinement_mask:
-        logger.warning("--include_nucleic only affects the refinement mask (-r); ignored without -r")
+    if not args.include_nucleic and not args.refinement_mask:
+        logger.warning("--protein_only only affects the refinement mask (-r); ignored without -r")
     if args.piece_rule and not args.refinement_mask:
         logger.warning("--piece_rule only affects the refinement mask (-r); ignored without -r")
     if args.piece_rule and args.refinement_mask and args.aggressive:
