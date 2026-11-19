@@ -39,7 +39,7 @@ def build_parser():
     parser.add_argument("-g", "--gpus", type=str, help="GPU ID to use for CryoREAD prediction", default="0")
     parser.add_argument("-b", "--batch", type=int, help="Batch size to use for CryoREAD prediction", default=4)
     parser.add_argument("-n", "--num_components", type=int, default=2, help="Number of components for mixture model")
-    parser.add_argument("-r", "--refinement_mask", type=bool, help="Generate more fine-grained mask for refinement", default=False)
+    parser.add_argument("-r", "--refinement_mask", type=str2bool, help="Generate more fine-grained mask for refinement", default=False)
     parser.add_argument("-m", "--morph_radius", type=int, default=3, help="The radius for morphological operations (opening, closing)")
     parser.add_argument(
         "-d",
@@ -49,8 +49,8 @@ def build_parser():
         choices=range(0, 101),
         help="The diameter of the mask in percentage to the shortest dimension of the map (from 0 to 100), set to 0 to disable",
     )
-    parser.add_argument("-a", "--aggressive", type=bool, help="Use more aggressive mask cutoff when using GMM mask", default=False)
-    parser.add_argument("--debug", type=bool, help="Debug mode", default=False)
+    parser.add_argument("-a", "--aggressive", type=str2bool, help="Use more aggressive mask cutoff when using GMM mask", default=False)
+    parser.add_argument("--debug", type=str2bool, help="Debug mode", default=False)
     # Refinement-mask options of contour.py (-r). Not passed when not set, so contour.py's defaults apply.
     parser.add_argument(
         "--refine_cut",
@@ -58,6 +58,13 @@ def build_parser():
         choices=("conservative", "density", "none"),
         default=None,
         help="How the uncut CryoREAD mask is cut: conservative (contour.py default), density (cut at the conservative contour) or none",
+    )
+    parser.add_argument(
+        "--protein_only",
+        type=str2bool,
+        default=False,
+        help="Leave the CryoREAD nucleic-acid classes out of the refinement mask (True/False, default False: "
+        "nucleic acid is masked with the protein)",
     )
     parser.add_argument(
         "--refine_cut_closing",
@@ -117,6 +124,8 @@ def build_contour_cmd(args, input_map_path, output_folder, script_dir):
             cmd.append(f"--{name}={value}")
     if args.refine_cut_closing:
         cmd.append("--refine_cut_closing")
+    if args.protein_only:
+        cmd.append("--protein_only")
     return cmd
 
 

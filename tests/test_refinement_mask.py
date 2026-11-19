@@ -91,11 +91,11 @@ def test_load_nucleic_probs_missing_class_raises(tmp_path):
         contour.load_nucleic_probs(str(tmp_path))
 
 
-def test_parser_has_include_nucleic_default_off():
-    args = contour.build_parser().parse_args(["-i", "x.mrc", "-o", "out"])
-    assert args.include_nucleic is False
-    args = contour.build_parser().parse_args(["-i", "x.mrc", "-o", "out", "--include_nucleic"])
-    assert args.include_nucleic is True
+def test_nucleic_classes_are_included_by_default_and_protein_only_opts_out():
+    parse = contour.build_parser().parse_args
+    assert parse(["-i", "x.mrc", "-o", "out"]).include_nucleic is True
+    assert parse(["-i", "x.mrc", "-o", "out", "--include_nucleic"]).include_nucleic is True   # older command lines
+    assert parse(["-i", "x.mrc", "-o", "out", "--protein_only"]).include_nucleic is False
 
 
 def test_find_cryoread_prob_stage_first_then_top_level(tmp_path):
