@@ -206,7 +206,7 @@ def segment_map(input_map,output_map,contour=0):
         mapc = mrc.header.mapc
         mapr = mrc.header.mapr
         maps = mrc.header.maps
-        new_data = input_data[min_x:max_x,min_y:max_y,min_z:max_z]
+        new_data = input_data[min_x:max_x+1, min_y:max_y+1, min_z:max_z+1]
         shift_start = permute_map_coord_to_pdb([min_x,min_y,min_z],mapc,mapr,maps)
         origin = np.array(mrc.header.origin.tolist(), dtype=np.float32)
         origin = np.array(origin)+np.array(shift_start)
